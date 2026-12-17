@@ -82,7 +82,8 @@ gh workflow run build-full.yml -f variant=ax5 -f stage=2
   排查期可加 `--skip-config-stage` 跳过（例如本地手动跑 `make menuconfig` 时）。
 - **校验内核配置** 用 `scripts/verify-kernel-config.sh`：核对内核 `.config` 里
   `ARCH_MULTIPLATFORM`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON` 都已落定、设备树已进树并登记、
-  自动落定确已注入，并用「集合差」列出所有仍未落定的 (NEW) 符号。
+  自动落定确已注入，并用「集合差」列出所有仍未落定的 (NEW) 符号（差集只在配置阶段真没跑完时
+  才判失败；跨编译器导致的探测型符号漂移只作提示，见 `docs/troubleshooting.md` 第 37 节）。
   该步 `if: always()`；构建在很早阶段就失败时会打印「跳过」而不误报。
 - **构建**用 `scripts/build.sh`，顺序 `feeds update/install → 写目标种子 → defconfig → 合并差量（自带 awk 实现，不调用树内 merge_config.sh）→ defconfig 收敛 → 目标硬校验 → download → make`；输出经 `tee` 落到 `build.log`。
 - 依赖列表按 Ubuntu 22.04 的 OpenWrt 编译依赖补齐（含常被漏的 `bc`、`cpio`、
@@ -131,5 +132,6 @@ gh workflow run build-full.yml -f variant=ax5 -f stage=2
 | 宿主包（hostpkg）编译报 `C compiler cannot create executables`（CI 实测于 json-c） | 基线树里写死了**当前 runner 的 gcc 不认识的** `-Wno-error=` 选项（如 xmb505 树 libjson-c 的 `-Wno-error=calloc-transposed-args`，GCC 14 才有；runner 是 gcc 11.4，遇到「未知警告名的 `-Wno-error=`」会致命报错而非警告）。修法：`scripts/check-host-gcc-cflags.sh` 逐项探测（认识则保留、不认识才删），`apply-overlays.sh` 收尾由 `patch-vendor-tree.sh` 委托它自动执行；也可 `--tree ../qsdk` 单独体检、`--fix` 清理，详见 `docs/troubleshooting.md` 第 28 节 |
 | 门禁/校验步骤报「承载包 rootfs.tgz 内缺少 qca-nss-drv.ko」但包内确有该成员（CI 实测） | 两个独立坑：①`build.sh` 早已 `cd "$TREE"`，断言却写仓库相对路径 `overlay/…`，运行时 CWD 是源码树 ⇒ `[ ! -f ]` 恒真；②脚本 `set -o pipefail`，而 `tar tzf … \| grep -q` 在 `grep -q` 命中即退出时把 `tar` 打成 SIGPIPE（`tar: stdout: write error`, exit 2），`pipefail` 遂判整条失败。修法：路径改用 `$REPO_ROOT`；清单**先整份收进变量**再用 here-string 匹配。同形写法（`build.yml` 的 `tar -tzf … \| grep -qxF`、`apply-overlays.sh` 的 `printf … \| grep`）一并改掉；`verify-kernel-config.sh` 的 `grep -c`（读全量）无需改。详见 `docs/troubleshooting.md` 第 30 节 |
 | `verify-kernel-config` 报 `CONFIG_ARCH_IPQ256M` 缺失 / `IPQ_MEM_PROFILE=0` / `CONFIG_KEXEC=y` / `CONFIG_CRASH_DUMP=y`，而 `HIGHMEM/HIGHPTE/BOUNCE/VMSPLIT_2G` 全 `[OK]` | 这四项被写进了子目标 `config-default`，但基线顶层 `.config` 里**已有**它们的 `CONFIG_KERNEL_*` 同名项：`Kernel/Configure/Default` 会把顶层 `.config` 的 `CONFIG_KERNEL_*` 去前缀**追加到内核配置末尾**（后行覆盖前行），子目标层被无声压掉。修法：这四项写在 `configs/diffconfig-stage2`（`CONFIG_KERNEL_IPQ_MEM_PROFILE=256`、`CONFIG_KERNEL_ARCH_IPQ256M=y`、两个 `# CONFIG_KERNEL_... is not set`），子目标层撤出；`build.sh` 阶段二另有主配置层四条断言可提前失败。详见 `docs/troubleshooting.md` 第 32 节 |
+| 门禁 `== 内核符号落定检查（NEW） ==` 报 `[FAIL] 仍有 1 个符号未落定` 且只有 `CONFIG_CC_HAS_ASM_GOTO_OUTPUT`，而同跑里内存档、`autoconf.h` 编译态、设备树登记全 `[OK]`、dtb 与 fit 都已编出（2026-12-18 CI 实测） | 该符号在 Kconfig 里是 `def_bool $(success,… \| $(CC) …)` 的**编译器探测型**，永远有取值、永远不会是 NEW；它「一边有行一边没行」只因为构建阶段 `$(KERNEL_MAKE)` 带 `CC="$(KERNEL_CC)"`（交叉 gcc，探测 n ⇒ 依赖 `CC_HAS_ASM_GOTO` 不满足 ⇒ 不可见 ⇒ 不写行），而校验脚本那条 `olddefconfig` 没给 `CC`、退化成 host gcc（探测 y ⇒ 可见 ⇒ 补行）。修法：NEW 检查加环境边界——`.configured`+`auto.conf` 齐备（配置阶段确已完成）时差集只当环境漂移（全为探测型符号记 `[OK]`、混入其它记 `[WARN]`，都不判 FAIL），配置阶段未完成才报 `[FAIL]`。见 `docs/troubleshooting.md` 第 37 节 |
 
 > 本工作流只做**编排**：脚本逻辑仍在 `scripts/`，本地能跑的命令在云端跑的是同一套，便于两边比对。

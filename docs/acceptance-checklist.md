@@ -8,7 +8,7 @@
 - [ ] `apply-overlays.sh` 铺入后关键文件到位：32 位 `ipq60xx_32/config-default`、`image/Makefile`、`ubinize-ipq60xx_32.cfg`，以及内核树内的 DTS ×3（`arch/arm/boot/dts/ipq6018-ax5.dts`、`arch/arm64/boot/dts/qcom/ipq6018-ax5.dts`、同目录 `ipq6000-xiaomi.dtsi`）
 - [ ] 内核树 `arch/arm/boot/dts/Makefile` 的 `dtb-$(CONFIG_ARCH_QCOM)` 列表里已登记 `ipq6018-ax5.dtb`（由 `patch-vendor-tree.sh` 完成）
 - [ ] `scripts/verify-kernel-config.sh --tree <源码树>` 通过：内核 `.config` 含 `CONFIG_ARCH_MULTIPLATFORM=y`/`ARCH_MULTI_V7`/`CPU_V7`/`VFP`/`NEON`
-- [ ] 同一次校验里「内核符号落定检查（NEW）」为 `[OK]`（一个 NEW 都没有）；若有列出，按清单补进 `ipq60xx_32/config-default` 后重跑
+- [ ] 同一次校验里「内核符号落定检查（NEW）」为 `[OK]`；打印 `[OK] … 差集只剩编译器探测型符号` 属正常（构建用交叉 gcc、校验用 host gcc 所致，见第 37 节）；只有报 `[FAIL]`（配置阶段确未跑完）时才按列出的符号补进 `ipq60xx_32/config-default` 后重跑
 - [ ] `scripts/check-host-gcc-cflags.sh --tree <源码树>` 退出码 0（无「当前宿主 gcc 不认识」的 `-Wno-error=` 选项）；有列出时先 `--fix` 清理再构建
 - [ ] `feeds update -a && feeds install -a` 无报错
 - [ ] 先成功编出一次**参考机型**（未改动的基线目标）的镜像，确认工具链正常

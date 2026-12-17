@@ -2351,3 +2351,74 @@ make: *** [include/toplevel.mk:254: world] Error 2
 - `.configured` 落地，构建越过内核配置进入编译（`make[5]: ... dtbs` 段照第 33 节那样过）；
 - 门禁 `== 编译态校验：autoconf.h ==` 段三条转 `[OK]`（`HIGHMEM=1`、`BOUNCE=1`、无 `VMSPLIT_3G`）；
 - 之后才谈镜像产物与真机刷写（第 35.6 节的串口判据继续适用）。
+
+---
+
+## 37. 门禁把「编译器探测符号」误判为未落定 —— `CC_HAS_ASM_GOTO_OUTPUT` 把校验步骤判成 exit 1
+
+### 37.1 现象（CI，2026-12-18；Linux 5.4.213 / ipq60xx_32）
+
+- 同一跑里**构建完全正常**：内存档全 `[OK]`（`HIGHMEM`/`HIGHPTE`/`BOUNCE`/`VMSPLIT_2G`）、
+  `autoconf.h` 编译态校验三条 `[OK]`、设备树登记全 `[OK]`、`arch/arm/boot/dts/ipq6018-ax5.dtb`
+  与 `fit-ax5-nand.itb` 都已编出——**配置阶段本身没有任何问题**；
+- 唯一红的是门禁 `== 内核符号落定检查（NEW） ==`：
+
+```
+  [FAIL] 仍有 1 个符号未落定（内核 syncconfig 会以 (NEW) 中止）
+         CONFIG_CC_HAS_ASM_GOTO_OUTPUT
+```
+
+  随后 `[verify-kernel-config][ERROR] 校验未通过` → `exit code 1`。
+
+### 37.2 根因：该符号的值来自编译器探测，两处落定用的 `CC` 不同
+
+- 它在 `qca/src/linux-5.4/init/Kconfig` 里是**探测型**，不是可配置项：
+
+```
+config CC_HAS_ASM_GOTO_OUTPUT
+	depends on CC_HAS_ASM_GOTO
+	def_bool $(success,echo 'int foo(int x) { asm goto ("": "=r"(x) ::: bar); return x; ... }' | $(CC) -x c - -c -o /dev/null)
+```
+
+  `def_bool` 意味着它**永远有取值**（探测成功=y、失败=n），因此**永远不会是 NEW、也永远不会让 syncconfig 中止**。
+- 它「一边有行、一边没行」只因为两处落定用的编译器不同：
+  - **构建阶段**：`include/kernel-defaults.mk` 里有
+
+```
+ifneq (,$(KERNEL_CC))
+  KERNEL_MAKEOPTS += CC="$(KERNEL_CC)"
+endif
+```
+
+    `$(KERNEL_MAKE)` 因此带的是**交叉 gcc**；交叉 gcc 下 `CC_HAS_ASM_GOTO` 探测为 n ⇒ 本符号
+    `depends` 不满足、**不可见** ⇒ kconfig **不写这一行**；
+  - **校验阶段**：`verify-kernel-config.sh` 那条 `make … olddefconfig` 没给 `CC`，退化成 **host gcc**
+    ⇒ 探测为 y ⇒ 本符号**可见** ⇒ 被补上一行。
+- 于是「集合差」里冒出一个符号，被读成「未落定」——**门禁误杀**。这一跑里 syncconfig 从没打印过
+  `(NEW)`、`.configured` 也照常落地，检查却没看这两件事。
+
+### 37.3 修法：给「集合差」加环境边界，别再让跨编译器差异判 FAIL
+
+`scripts/verify-kernel-config.sh` 的 NEW 检查：
+
+- 先判**配置阶段是否真跑完**：`$KD/.configured` 与 `$KD/include/config/auto.conf` 齐备才算；
+- 差集非空时：
+  - 配置阶段**已完成**（syncconfig 没被 `(NEW)` 中止）⇒ 差集只可能是跨编译器/环境漂移：全为探测型
+    符号按 `[OK]` 收并附清单，混入非探测符号降为 `[WARN]` 供排查，**都不判 FAIL**；
+  - 配置阶段**未完成** ⇒ 维持 `[FAIL]`，列出符号并提示「确认 `patch-kernel-config-stage.sh` 已注入」
+    —— 这正是「注入失效」的真信号，检出能力照旧。
+- 探测型符号按前缀归类：`^CONFIG_(CC_HAS_|CC_CAN_LINK|TOOLS_SUPPORT_)`（均为 `def_bool $(success,...)`）。
+- 其余不变：`olddefconfig` 仍必须经**内核自己的 make**（拿 `srctree`/`SRCARCH`，第 36 节）；
+  `olddefconfig` 返回非 0 仍独立报 `[FAIL]`，不与「无 NEW」混为一谈。
+
+**为什么不改成「给校验的 make 补上 `CC=`（复刻构建编译器）」**：`KERNEL_CC` 的实际取值（是否带 ccache
+前缀、具体路径、版本）在脚本里无法可靠复原，猜错会让校验步骤自己失败；判「配置阶段是否跑完」是
+与环境无关的硬证据，比复刻环境更稳。
+
+### 37.4 重跑判据（CI）
+
+- `== 内核符号落定检查（NEW） ==` 不再出现 `[FAIL]`；差集只剩 `CC_HAS_*` 一类时打印
+  `[OK] … 差集只剩编译器探测型符号（不影响 NEW）`，并把符号清单列在后面；
+- 步骤收尾从 `[verify-kernel-config][ERROR] 校验未通过` + `exit 1` 变为
+  `[verify-kernel-config] 校验通过` + `exit 0`；
+- 构建侧零变化：本修法只动门禁脚本，不碰驱动源码、内核源码、构建系统与工作流。

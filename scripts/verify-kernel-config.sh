@@ -67,10 +67,10 @@ FAIL=0
 # 内核 syncconfig 遇到 NEW 会立刻 "(NEW) aborted!"，且只暴露第一个，容易打地鼠。
 # 这里不解析某个子命令的输出格式（格式随版本变、也易漏），改用「集合差」：
 #   复制 .config 到临时文件 → 用 KCONFIG_CONFIG 指向它跑 conf --olddefconfig
-#   → 它把所有 NEW 符号按默认值写进临时文件 → 与原 .config 做符号集合差，
-#   差出来的就是「未落定」全集。全程不动真正的 .config。
-# 正常构建在 Kernel/Configure 里已由 scripts/patch-kernel-config-stage.sh 注入
-# 一步同样的 olddefconfig，所以这里理应为空；非空即说明注入没生效。
+#   → 它把本次运行时可见的符号按默认值写进临时文件 → 与原 .config 做符号集合差。
+# 口径边界（第 37 节）：这个差集只有在「配置阶段没跑完」（.config 仍是未落定的合并产物）
+# 时才代表真 NEW；配置阶段一旦跑完，差集只可能来自两次落定用的编译器不同（构建是
+# CC="$(KERNEL_CC)" 交叉 gcc，本检查是 host gcc），按下面 PROBE_RE 的口径处理，不判 FAIL。
 CONF_BIN=""
 for c in "$KD/scripts/kconfig/conf" "$TREE"/qca/src/linux-*/scripts/kconfig/conf; do
 	[ -x "$c" ] || continue
@@ -86,6 +86,20 @@ syms_of() {
 }
 
 echo "== 内核符号落定检查（NEW） =="
+# 配置阶段是否真正完成：内核配置目标 stamp（.configured）与 include/config/auto.conf
+# 齐备，才说明 syncconfig 已经越过。syncconfig 一遇到 NEW 符号就 "(NEW) aborted!"，
+# 所以「这一步完成」本身就等价于「没有 NEW」，与校验时用哪个编译器无关。
+CFG_STAGE_DONE=0
+if [ -f "$KD/.configured" ] && [ -f "$KD/include/config/auto.conf" ]; then
+	CFG_STAGE_DONE=1
+fi
+# 编译器探测型符号（Kconfig 里写成 def_bool $(success,...)）：永远有取值，既不会成为 NEW，
+# 也不会让 syncconfig 中止。它们出现在下面这个「集合差」里只有一个原因——两次落定用的
+# 编译器不同：构建阶段 include/kernel-defaults.mk 是 CC="$(KERNEL_CC)"（交叉 gcc），
+# 本检查的 make 没给 CC、退化成 host gcc；于是「构建时不可见、不写行」的符号在 host 下
+# 可见、被补了行。2026-12-18 CI 实证：差集里只有 CC_HAS_ASM_GOTO_OUTPUT 一项，
+# 而同一跑的 .configured / autoconf.h / zImage / dtbs / fit 全部正常落地。
+PROBE_RE='^CONFIG_(CC_HAS_|CC_CAN_LINK|TOOLS_SUPPORT_)'
 if [ -n "$CONF_BIN" ]; then
 	TMPCONF="$(mktemp)"
 	TMPLOG="$(mktemp)"
@@ -94,21 +108,32 @@ if [ -n "$CONF_BIN" ]; then
 	# `$(srctree)/scripts/gcc-version.sh` 取的是环境变量，而 srctree/SRCARCH 只有内核顶层
 	# Makefile 会计算并 export；直连 conf（旧写法）会立即 `arch//Kconfig` 自包含非 0，
 	# 再被 `|| true` 吞掉 → 临时 .config 原封不动 → 差集为空 → **假报 "无 NEW"**（第 36 节）。
-	SETTLE_OK=1
 	if ! ( cd "$KD" && export MAKEFLAGS= ; make -s ARCH="${KERNEL_ARCH:-arm}" KCONFIG_CONFIG="$TMPCONF" olddefconfig ) >/dev/null 2>"$TMPLOG"; then
-		SETTLE_OK=0
 		printf '  [FAIL] 内核 olddefconfig 未能完成（无法用内核自己的 make 落定），本次 NEW 检查不可信：\n'
 		sed 's/^/         /' "$TMPLOG"
 		FAIL=1
 	else
 		NEW_LIST="$(comm -13 <(syms_of "$KD/.config") <(syms_of "$TMPCONF") || true)"
-		if [ -n "$NEW_LIST" ]; then
-			printf '  [FAIL] 仍有 %s 个符号未落定（内核 syncconfig 会以 (NEW) 中止）\n' "$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
+		REAL_LIST="$(printf '%s\n' "$NEW_LIST" | grep -vE "$PROBE_RE" || true)"
+		N_NEW="$(printf '%s\n' "$NEW_LIST" | grep -c . || true)"
+		N_REAL="$(printf '%s\n' "$REAL_LIST" | grep -c . || true)"
+		if [ "$N_NEW" -eq 0 ]; then
+			printf '  [OK]   内核符号已全部落定（无 NEW）\n'
+		elif [ "$CFG_STAGE_DONE" = "1" ]; then
+			# 配置阶段确已完成（syncconfig 没被 (NEW) 中止），差集只可能是跨编译器/环境漂移：
+			# 全为探测型符号按 [OK] 收并附清单；混入非探测符号降为 [WARN] 供排查；都不判 FAIL。
+			# 判 FAIL 会把「构建本身完全正常」的一跑误杀（第 37 节）。
+			if [ "$N_REAL" -eq 0 ]; then
+				printf '  [OK]   内核已越过配置阶段；差集只剩编译器探测型符号（不影响 NEW）：\n'
+			else
+				printf '  [WARN] 内核已越过配置阶段，差集里混有非编译器探测符号（环境漂移，仅供参考）：\n'
+			fi
+			printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
+		else
+			printf '  [FAIL] 仍有 %s 个符号未落定，且内核配置阶段未完成（syncconfig 会以 (NEW) 中止）：\n' "$N_NEW"
 			printf '%s\n' "$NEW_LIST" | sed 's/^/         /'
 			printf '         处理：确认 scripts/patch-kernel-config-stage.sh 已注入，或把上面符号补进 config-default\n'
 			FAIL=1
-		else
-			printf '  [OK]   内核符号已全部落定（无 NEW）\n'
 		fi
 	fi
 	rm -f "$TMPCONF" "$TMPLOG"
