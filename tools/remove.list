@@ -83,6 +83,22 @@ usr/lib/opkg/info/ruby-yaml.control
 usr/lib/opkg/info/ruby-yaml.list
 usr/lib/opkg/info/ruby-yaml.prerm
 
+# --- v17 遗留的旧版 LuCI Lua controller（19.07 风格，从 QSDK 时代残留）---
+# 这些文件在未装 Lua 运行时前被 dispatcher.uc 跳过，装上 lua.so 后会被逐个解析，
+# 与 24.10 ucode/JSON 菜单重复甚至直接报错：
+#   controller/admin/uci.lua:4: bad argument #1 to 'unpack' (table expected, got nil)
+# （它访问 luci.dispatcher.context.request，旧接口已不存在）
+# 管理员页面已全部由 /usr/share/luci/menu.d/*.json + ucode 提供，删除这 9 个旧文件。
+usr/lib/lua/luci/controller/admin/filebrowser.lua
+usr/lib/lua/luci/controller/admin/index.lua
+usr/lib/lua/luci/controller/admin/network.lua
+usr/lib/lua/luci/controller/admin/servicectl.lua
+usr/lib/lua/luci/controller/admin/status.lua
+usr/lib/lua/luci/controller/admin/system.lua
+usr/lib/lua/luci/controller/admin/uci.lua
+usr/lib/lua/luci/controller/firewall.lua
+usr/lib/lua/luci/controller/rpc.lua
+
 # --- opkg status 记录清理段（@status 之后的每行是一个包名）---
 @status
 ttyd
