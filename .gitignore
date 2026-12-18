@@ -18,3 +18,9 @@
 .vscode/
 .idea/
 *.swp
+
+# 例外：可复现构建的 v17 基线资产必须入库（这些文件走 git-lfs，不算散件）。
+!baseline/v17/*.fit
+!baseline/v17/*.squashfs
+!baseline/v17/modules/*.ko
+!baseline/v17/firmware/*.bin

@@ -1,0 +1,58 @@
+name: reproducible-build
+
+# v17 签名内核 + 冻结驱动的可复现拼装：只注入 customize/app 与 customize/luci。
+# 触发：push 到 master 自动跑；也可在 Actions 页手动指定产物名。
+# 大二进制基线走 git-lfs（checkout 的 lfs:true 会自动拉取）。
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "产物名（不含 .ubi）；留空用默认 ax5-v17-custom"
+        required: false
+        default: "ax5-v17-custom"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reproducible-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-and-build:
+    runs-on: ubuntu-24.04   # squashfs-tools 4.6.1 / mtd-utils 2.2.0，与本地验证一致
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true         # 拉取 baseline/v17 的大二进制（kernel.fit/rootfs.squashfs/*.ko）
+
+      - name: 安装并核验确定性打包工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools mtd-utils
+          echo "mksquashfs: $(mksquashfs -version 2>&1 | head -1)"
+          echo "ubinize: $(ubinize -V 2>&1 | head -1)"
+
+      - name: 校验基线资产 + 签名内核
+        run: python3 tools/check-fit-sha1.py baseline/v17/kernel.fit 1563941010eac87ee9cc10e2f026209ee66564ae
+
+      - name: 验证打包链（空定制层字节复现官方 ubi）
+        run: ./tools/repack.sh verify
+
+      - name: 构建定制固件（注入 customize/app + customize/luci，两次构建自检）
+        run: ./tools/repack.sh build "${{ inputs.name || 'ax5-v17-custom' }}"
+
+      - name: 产物指纹
+        run: |
+          sha256sum out/*.ubi
+          echo "--- kernel FIT 身份 ---"
+          python3 tools/check-fit-sha1.py baseline/v17/kernel.fit
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ax5-reproducible-${{ inputs.name || 'ax5-v17-custom' }}-run${{ github.run_number }}-${{ github.sha }}
+          path: out/*.ubi
+          if-no-files-found: error

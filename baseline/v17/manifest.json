@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "baseline": "v17.0",
+  "source_repo": "https://github.com/xmb505/ax5-32bit-wrt",
+  "source_branch": "AX5-NwrtKernel",
+  "kernel": {
+    "file": "kernel.fit",
+    "sha256": "764cff00c76692b2e8627cd881bcf3da183b4146a387571014176971cd21e0f2",
+    "kernel_at_1_sha1": "1563941010eac87ee9cc10e2f026209ee66564ae",
+    "data_len": 3871492,
+    "description": "ARM OpenWrt Linux-5.4.213 (NWRT signed, Secure Boot)"
+  },
+  "rootfs": {
+    "file": "rootfs.squashfs",
+    "sha256": "74cf5204e518fb9a17bdafef3b7f2591e6f01a90f2af97570c9a1b2cf220f2c0",
+    "fs": "squashfs4.0/xz/128K"
+  },
+  "ubi": {
+    "official_sha256": "0885bc9dfea0886ae0b8431febcee33e0252a81cea2139acdc7fba28a40522bf",
+    "image_seq": 548654779,
+    "image_seq_hex": "0x20b3cebb",
+    "peb": "128KiB",
+    "min_io": 2048,
+    "subpage": 2048,
+    "volumes": {
+      "kernel": 4194304,
+      "rootfs": 16252928,
+      "rootfs_data": "autoresize"
+    }
+  },
+  "vermagic": "5.4.213 SMP preempt mod_unload ARMv7",
+  "qca_wifi": "qca-wifi-g7682368-dirty-lowmem-profile",
+  "note": "kernel image_seq 必须固定为 -Q 值，否则 ubi hash 每次不同；kernel.fit 不可改（Secure Boot byte-identical）。",
+  "source_date_epoch": 1787353728
+}

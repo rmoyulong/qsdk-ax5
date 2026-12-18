@@ -18,3 +18,9 @@
 *.ubi  binary
 *.itb  binary
 *.img  binary
+
+# 可复现构建的 v17 基线大文件走 git-lfs（规则须在通用 binary 之后，才能覆盖）。
+baseline/v17/*.fit          filter=lfs diff=lfs merge=lfs -text
+baseline/v17/*.squashfs     filter=lfs diff=lfs merge=lfs -text
+baseline/v17/modules/*.ko   filter=lfs diff=lfs merge=lfs -text
+baseline/v17/firmware/*.bin filter=lfs diff=lfs merge=lfs -text
