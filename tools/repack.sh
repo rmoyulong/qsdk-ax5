@@ -23,6 +23,7 @@ BASE="$ROOT/baseline/v17"
 CUSTOM="$ROOT/customize"
 OUT_DIR="$ROOT/out"
 CFG="$ROOT/tools/ubinize-v17.cfg"
+CFG_OFFICIAL="$ROOT/tools/ubinize-v17-official.cfg"
 MANIFEST="$BASE/manifest.json"
 CHECKFIT="$ROOT/tools/check-fit-sha1.py"
 
@@ -39,6 +40,14 @@ die() { echo "[repack][FAIL] $*" >&2; exit 1; }
 log() { echo "[repack] $*"; }
 need() { command -v "$1" >/dev/null 2>&1 || die "缺少工具: $1（用 Dockerfile 里的环境）"; }
 need ubinize; need unsquashfs; need mksquashfs; need sha256sum; need python3
+# 两套卷布局必须分开，切勿合并成一份 cfg：
+#   CFG_OFFICIAL = 官方 v17 布局（rootfs 16252928，与 manifest.json 一致），
+#                  仅用于 verify / 空定制层原样构建，只有它能字节复现 0885bc9d…；
+#   CFG          = 定制布局（rootfs 33554432），仅在注入 app/luci 后使用，
+#                  给 passwall2 等大体积内容留足空间。
+# 卷大小一变，卷表与 rootfs_data 的起始 PEB 随之变化，ubinize 输出必然不同。
+# 实测：verify 误用 32MiB cfg 会复现出 07a64fad… 而非 0885bc9d…。
+for c in "$CFG" "$CFG_OFFICIAL"; do [ -f "$c" ] || die "缺少 ubinize 配置: $c"; done
 
 mode="${1:-}"
 [ -n "$mode" ] || die "用法: $0 {verify|build} [输出名]"
@@ -51,21 +60,21 @@ log "基线资产校验通过（$(wc -l < "$BASE/BASELINE.sha256") 项）"
 python3 "$CHECKFIT" "$BASE/kernel.fit" "$KERNEL_EXPECT" >/dev/null || die "kernel@1 sha1 不匹配：签名内核被改动"
 log "kernel@1 sha1 = $KERNEL_EXPECT（签名内核完好）"
 
-# pack_ubi <rootfs.squashfs> <workdir> -> 输出 <workdir>/image.ubi
-# 在 workdir 内按 cfg 的相对文件名布局后执行 ubinize。
+# pack_ubi <rootfs.squashfs> <workdir> [ubinize.cfg] -> 输出 <workdir>/image.ubi
+# 在 workdir 内按 cfg 的相对文件名布局后执行 ubinize；省略 cfg 时用定制布局。
 pack_ubi() {
-    local rootfs="$1" work="$2"
+    local rootfs="$1" work="$2" cfg="${3:-$CFG}"
     mkdir -p "$work"
     cp "$BASE/kernel.fit" "$work/kernel.fit"
     cp "$rootfs" "$work/rootfs.squashfs"
-    ( cd "$work" && ubinize -o image.ubi -m 2048 -p 128KiB -s 2048 -Q "$IMAGE_SEQ" "$CFG" >/dev/null )
+    ( cd "$work" && ubinize -o image.ubi -m 2048 -p 128KiB -s 2048 -Q "$IMAGE_SEQ" "$cfg" >/dev/null )
 }
 
 case "$mode" in
 verify)
-    log "=== 验证模式：空定制层，复现官方 ubi ==="
+    log "=== 验证模式：空定制层，复现官方ubi（官方卷布局）==="
     WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-    pack_ubi "$BASE/rootfs.squashfs" "$WORK"
+    pack_ubi "$BASE/rootfs.squashfs" "$WORK" "$CFG_OFFICIAL"
     got="$(sha256sum "$WORK/image.ubi" | cut -d' ' -f1)"
     log "复现 ubi SHA256 : $got"
     log "官方 ubi SHA256 : $OFFICIAL_SHA"
@@ -90,7 +99,7 @@ build)
     has_removals="$(grep -vE '^\s*(#|@|$)' "$ROOT/tools/remove.list" 2>/dev/null | sed -n '1p')"
     if [ -z "$custom_files" ] && [ -z "$has_removals" ]; then
         log "定制层为空：app/luci 保持 v17 原样，直接复用基线 rootfs.squashfs"
-        pack_ubi "$BASE/rootfs.squashfs" "$WORK/p1"
+        pack_ubi "$BASE/rootfs.squashfs" "$WORK/p1" "$CFG_OFFICIAL"
         s1="$(sha256sum "$WORK/p1/image.ubi" | cut -d' ' -f1)"
         [ "$s1" = "$OFFICIAL_SHA" ] \
             || die "原样构建未复现官方 ubi：$s1 != $OFFICIAL_SHA"
