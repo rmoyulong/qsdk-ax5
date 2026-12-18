@@ -23,9 +23,9 @@ on:
           - primary
         default: ax5
       stage:
-        description: "阶段（1..4，对应 configs/diffconfig-stageN；留空=defconfig 默认）"
+        description: "阶段（1=有线，2=无线；默认 2，避免误下无 WiFi 固件）"
         type: string
-        default: "1"
+        default: "2"
       config_file:
         description: "显式配置文件（configs/ 下文件名；留空=按 stage 自动挑）"
         type: string
@@ -181,6 +181,8 @@ jobs:
           # 防呆：网页上传 / 某些检出方式会丢可执行位，统一补上再调用
           chmod +x scripts/*.sh overlay/scripts/*.sh 2>/dev/null || true
           bash ./scripts/apply-overlays.sh --tree "$QS"
+          bash ./scripts/verify-wifi-stack.sh \
+            --package overlay/package/network/services/nwrt-wifi/files/rootfs.tgz
           # include/image.mk 直接以 $(TOPDIR)/scripts/mkits.sh 执行它；apply-overlays 已按
           # 目标树内存在性补位，这里再显式补一次，双保险（权限不对会 Error 126）。
           chmod +x "$QS"/scripts/mkits.sh 2>/dev/null || true
@@ -212,8 +214,10 @@ jobs:
             || { echo "::error::内核树 parsers/Makefile 未登记 qcom_smem_part.o，解析器不会进编译"; exit 1; }
           test -f "$QS"/qca/src/linux-5.4/drivers/mtd/parsers/qcom_smem_part.c \
             || { echo "::error::内核树缺 drivers/mtd/parsers/qcom_smem_part.c"; exit 1; }
-          grep -nF '[qsdk-ax5] 内核 NEW 符号自动落定' "$QS"/include/kernel-defaults.mk \
-            || { echo "::error::内核配置阶段未注入 NEW 符号自动落定（$QS/include/kernel-defaults.mk 无标记）——QSDK 私有符号会让 syncconfig 以 (NEW) 中止"; exit 1; }
+          grep -nF '[qsdk-ax5] 内核 NEW 符号自动落定 v2' "$QS"/include/kernel-defaults.mk \
+            || { echo "::error::内核配置块未升级到 v2（旧块不会补入强制内存配置调用）"; exit 1; }
+          grep -qF 'force-kernel-memory-config.sh --kernel-dir' "$QS"/include/kernel-defaults.mk \
+            || { echo "::error::v2 配置块缺少 force-kernel-memory-config.sh 调用"; exit 1; }
 
       - name: 构建（输出同时落盘）
         id: build
@@ -257,39 +261,68 @@ jobs:
           echo "--- 内核 .config 与设备树登记 ---"
           bash ./scripts/verify-kernel-config.sh --tree "$QS"
 
+      - name: 校验最终镜像模块（ELF、依赖与覆盖冲突）
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        env:
+          QS: ${{ steps.disk.outputs.qs_root }}
+        run: |
+          set -euo pipefail
+          found=0
+          for d in "$QS"/build_dir/target-*/linux-ipq60xx_ipq60xx_32/root-*/lib/modules/5.4.213; do
+            [ -d "$d" ] || continue
+            bash ./scripts/verify-wifi-stack.sh \
+              --package overlay/package/network/services/nwrt-wifi/files/rootfs.tgz \
+              --modules-dir "$d"
+            found=1
+          done
+          [ "$found" -eq 1 ] || { echo "::error::找不到最终 rootfs 的 lib/modules/5.4.213"; exit 1; }
+
       - name: 收集产物
         if: success()
         env:
           QS: ${{ steps.disk.outputs.qs_root }}
-        run: bash ./scripts/collect-artifacts.sh --tree "$QS" --out "$GITHUB_WORKSPACE/out"
+        run: |
+          bash ./scripts/collect-artifacts.sh --tree "$QS" --out "$GITHUB_WORKSPACE/out" --repo "$GITHUB_WORKSPACE"
+          {
+            echo "### 构建产物"
+            echo "- 提交：${{ github.sha }}"
+            echo "- 阶段：${{ inputs.stage }}（2=无线）"
+            echo "- 状态：构建与静态校验通过；WiFi 尚需真机验证"
+            echo ""
+            echo '```text'
+            cat "$GITHUB_WORKSPACE/out/SHA256SUMS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 上传固件产物
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ax5-${{ inputs.variant }}-stage${{ inputs.stage || 'default' }}
+          name: ax5-${{ inputs.variant }}-stage${{ inputs.stage || 'default' }}-run${{ github.run_number }}-${{ github.sha }}
           path: out/
           if-no-files-found: error
           retention-days: 30
+          compression-level: 0
 
-      - name: 精简构建日志
+      - name: 整理构建日志
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/build.log" ]; then
-            tail -n 5000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/build-tail.log"
-            wc -l "$RUNNER_TEMP/build-tail.log"
+            cp "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/build-full.log"
+            wc -l "$RUNNER_TEMP/build-full.log"
           else
-            echo "无构建日志（构建未开始）" > "$RUNNER_TEMP/build-tail.log"
+            echo "无构建日志（构建未开始）" > "$RUNNER_TEMP/build-full.log"
           fi
 
       - name: 上传构建日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ inputs.variant }}
-          path: ${{ runner.temp }}/build-tail.log
+          name: build-log-${{ inputs.variant }}-run${{ github.run_number }}-${{ github.sha }}
+          path: ${{ runner.temp }}/build-full.log
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 30
+          compression-level: 0
 
       - name: 磁盘占用快照
         if: always()

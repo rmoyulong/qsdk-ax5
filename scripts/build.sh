@@ -101,6 +101,14 @@ done
 [ -d "$TREE" ] || die "源码树不存在：$TREE"
 [ -x "$TREE/scripts/feeds" ] || die "$TREE 不像 OpenWrt/QSDK 树（缺 scripts/feeds）"
 
+# 在耗时构建前验证预编译无线栈；CI 与本地使用同一个门禁，避免行为分叉。
+WIFI_PKG="$TREE/package/network/services/nwrt-wifi/files/rootfs.tgz"
+if [ -f "$WIFI_PKG" ]; then
+	bash "$REPO_ROOT/scripts/verify-wifi-stack.sh" --package "$WIFI_PKG"
+elif [ "${STAGE:-}" = "2" ]; then
+	die "阶段二缺少 $WIFI_PKG；请先运行 scripts/apply-overlays.sh"
+fi
+
 # 若给了 --stage 且没显式给 --config，尝试自动挑配置
 if [ -z "$CONFIG_FILE" ] && [ -n "$STAGE" ]; then
 	for cand in "diffconfig-stage${STAGE}" "defconfig-stage${STAGE}"; do
@@ -273,7 +281,7 @@ case "$(basename "${CONFIG_FILE:-}")" in
 		fi
 		log "阶段二设备树列表校验通过：QCOM 列表已收窄，全量 dtbs 不会编到 ipq8074 板"
 		log "阶段二内存档校验通过：主配置层已落定 IPQ_MEM_PROFILE=256 / ARCH_IPQ256M=y，且已关闭 KEXEC/CRASH_DUMP"
-		log "阶段二 NSS 提供者校验通过：ssdk / dp 由默认基线内编，drv 由承载包 v17 配套预编译件提供（与 qca-wifi wifili ABI 同源）"
+		log "阶段二 NSS 提供者校验通过：ssdk / dp 内编，drv 使用承载包预编译件；运行时 WiFi 仍需真机验证"
 		;;
 esac
 

@@ -21,7 +21,7 @@ jobs:
 
       - name: 脚本语法（bash -n）
         run: |
-          for f in scripts/*.sh; do
+          for f in scripts/*.sh overlay/scripts/*.sh; do
             echo "-> $f"
             bash -n "$f"
           done
@@ -76,30 +76,31 @@ jobs:
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6018-ax5.dts \
             overlay/qca/src/linux-5.4/arch/arm64/boot/dts/qcom/ipq6000-xiaomi.dtsi
 
-      - name: nwrt-wifi 预编译整包校验（sha256 + 内容抽样）
+      - name: nwrt-wifi 预编译栈校验（哈希、ELF、vermagic、依赖、固件）
         run: |
           set -e
-          # 阶段二的无线全靠这 10 MB 整包。它被 Git 换行转换、传输截断或被人换成
-          # 另一个包，都不该进到全量编译 —— 真机 insmod 报 invalid module format 时
-          # 才发现，代价是一次几小时的编译加一轮刷机。这里在 push 阶段就卡死。
-          f="overlay/package/network/services/nwrt-wifi/files/rootfs.tgz"
-          # 与 scripts/apply-overlays.sh 里的 WIFI_TGZ_SHA256 是同一个值；改包后两处都要同步。
-          want="9d53806733e1b8cf7f8abd86cf8deb8330c136b5a549bc29b391985d3032e894"
-          got="$(sha256sum "$f" | awk '{print $1}')"
-          [ "$got" = "$want" ] || { echo "rootfs.tgz 校验失败：期望 $want，实际 $got"; exit 1; }
-          # 先整份收进变量再匹配：GitHub Actions 默认 shell 带 pipefail，
-          # `tar -tzf ... | grep -q` 会因 grep -q 提前退出把 tar 打成 SIGPIPE 而误判缺件。
-          list="$(tar -tzf "$f")"
-          for w in ./lib/modules/5.4.213/qca_ol.ko ./lib/modules/5.4.213/umac.ko \
-                   ./lib/modules/5.4.213/wifi_3_0.ko \
-                   ./lib/modules/5.4.213/qca-nss-drv.ko \
-                   ./lib/firmware/IPQ6018/q6_fw.mdt \
-                   ./lib/firmware/IPQ6018/caldata.bin \
-                   ./lib/firmware/qca-nss0.bin ./lib/firmware/qca-nss0-retail.bin \
-                   ./usr/sbin/cfg80211tool ./lib/wifi/qcawifi.sh ; do
-            if ! grep -qxF "$w" <<<"$list"; then echo "rootfs.tgz 内缺少 $w"; exit 1; fi
-          done
-          echo "nwrt-wifi 整包校验通过（sha256 与内容抽样均匹配）"
+          bash ./scripts/verify-wifi-stack.sh \
+            --package overlay/package/network/services/nwrt-wifi/files/rootfs.tgz
+
+      - name: 旧内核配置块可升级且注入幂等
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/include"
+          {
+            printf 'define Kernel/Configure/Default\n'
+            printf '\t# [qsdk-ax5] 内核 NEW 符号自动落定（旧块）\n'
+            printf '\t@echo old-block\n'
+            printf '\tmkhash md5 > $(LINUX_DIR)/.vermagic\n'
+            printf 'endef\n'
+          } > "$tmp/include/kernel-defaults.mk"
+          bash ./scripts/patch-kernel-config-stage.sh --tree "$tmp"
+          bash ./scripts/patch-kernel-config-stage.sh --tree "$tmp"
+          [ "$(grep -cF '[qsdk-ax5] 内核 NEW 符号自动落定 v2' "$tmp/include/kernel-defaults.mk")" -eq 1 ]
+          ! grep -qF '@echo old-block' "$tmp/include/kernel-defaults.mk"
+          grep -qF 'force-kernel-memory-config.sh --kernel-dir' "$tmp/include/kernel-defaults.mk"
+          echo "旧块升级与重复执行校验通过"
 
       - name: image/Makefile 的 recipe 行必须以 tab 缩进
         run: |
@@ -207,6 +208,7 @@ jobs:
           bash ./scripts/build.sh                 --help > /dev/null
           bash ./scripts/apply-overlays.sh        --help > /dev/null
           bash ./scripts/collect-artifacts.sh     --help > /dev/null
+          bash ./scripts/verify-wifi-stack.sh     --help > /dev/null
           bash ./scripts/patch-vendor-tree.sh     --help > /dev/null
           bash ./scripts/patch-kernel-config-stage.sh --help > /dev/null
           bash ./scripts/verify-kernel-config.sh  --help > /dev/null

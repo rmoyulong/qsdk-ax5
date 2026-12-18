@@ -157,7 +157,7 @@ for s in $OFF_SYMS; do
 done
 
 if [ "$FAIL" -ne 0 ]; then
-	die "32 位内存关键符号落定失败（见上面 [FAIL]）；这种 .config 会编出 0K highmem 内核，NSS 必崩，已中止"
+	die "32 位内存关键符号落定失败（见上面 [FAIL]）；配置与预期不一致，已中止。注意：256MB 设备在 VMSPLIT_2G 下出现 0K highmem 本身可以正常，不能据此判断 WiFi 故障根因。"
 fi
 
 # 5) 编译态提示（本轮 olddefconfig 应当（重新）生成 include/generated/autoconf.h）。
