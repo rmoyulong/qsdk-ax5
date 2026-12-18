@@ -3,6 +3,8 @@ name: reproducible-build
 # v17 签名内核 + 冻结驱动的可复现拼装：只注入 customize/app 与 customize/luci。
 # 触发：push 到 master 自动跑；也可在 Actions 页手动指定产物名。
 # 大二进制基线走 git-lfs（checkout 的 lfs:true 会自动拉取）。
+# 注意：脚本一律用 bash 显式调用，不依赖可执行位
+#       （Windows 上 apply 补丁会丢 +x，commit 后变成 100644，直接 ./ 会 126）。
 
 on:
   push:
@@ -35,15 +37,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends squashfs-tools mtd-utils
           echo "mksquashfs: $(mksquashfs -version 2>&1 | head -1)"
           echo "ubinize: $(ubinize -V 2>&1 | head -1)"
+          # 兜底：若将来改为直接 ./ 调用，这里保证可执行位；当前用 bash 调用更稳。
+          chmod +x tools/repack.sh tools/check-fit-sha1.py 2>/dev/null || true
 
       - name: 校验基线资产 + 签名内核
         run: python3 tools/check-fit-sha1.py baseline/v17/kernel.fit 1563941010eac87ee9cc10e2f026209ee66564ae
 
       - name: 验证打包链（空定制层字节复现官方 ubi）
-        run: ./tools/repack.sh verify
+        run: bash ./tools/repack.sh verify
 
       - name: 构建定制固件（注入 customize/app + customize/luci，两次构建自检）
-        run: ./tools/repack.sh build "${{ inputs.name || 'ax5-v17-custom' }}"
+        run: bash ./tools/repack.sh build "${{ inputs.name || 'ax5-v17-custom' }}"
 
       - name: 产物指纹
         run: |
