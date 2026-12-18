@@ -56,8 +56,22 @@ for pat in "${PATTERNS[@]}"; do
 done
 
 [ "$found" -gt 0 ] || die "在 $SRC 下没找到任何预期产物"
-compgen -G "$OUT/*-squashfs-factory.ubi" >/dev/null \
-	|| die "缺少 *-squashfs-factory.ubi，拒绝把不完整产物当作成功固件发布"
+
+UBI_OUT="$(compgen -G "$OUT/*-squashfs-factory.ubi" | head -1 || true)"
+[ -n "$UBI_OUT" ] || die "缺少 *-squashfs-factory.ubi，拒绝把不完整产物当作成功固件发布"
+
+# ---- 产物级内核指纹校验（防「rootfs 换了、kernel 没换」的混合固件）----
+# 背景：2026-12-18 真机实证——新 ubi(hash 变了)、FDT hash 也是新的，但 kernel FIT sha1
+# 仍是 8/20 那颗旧内核 5d766bca…（0K highmem），刷机照旧 NSS dma_map_page panic。
+# ubi 整体 hash 会因 BUILD-INFO/时间戳变化而变，不能证明内核换过；必须直接校验 kernel。
+# 详见 docs/troubleshooting.md 第 31/35 节。
+KERNEL_INFO="$OUT/KERNEL-FIT-INFO.json"
+FIT_OUT="$(compgen -G "$OUT/*-ipq6018-ax5-fit-uImage.itb" | grep -v initramfs | head -1 || true)"
+VERIFY_ARGS=(--ubi "$UBI_OUT" --json-out "$KERNEL_INFO")
+# 只有本次确实编出了同源的 fit-uImage.itb 才做同源比对；缺省也至少跑黑名单。
+[ -n "$FIT_OUT" ] && VERIFY_ARGS+=(--fit "$FIT_OUT")
+bash "$REPO/scripts/verify-firmware-kernel.sh" "${VERIFY_ARGS[@]}" \
+	|| die "产物内核指纹校验失败：拒绝发布混合/旧内核固件（见上面 [FAIL] 原因）"
 
 # 构建溯源信息：用于区分同名 stage 产物，避免下载错构建后仍无法判断。
 command -v python3 >/dev/null 2>&1 || die "生成 BUILD-INFO.json 需要 python3"
@@ -74,8 +88,10 @@ def git(*args):
     p = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
     return p.stdout.strip() if p.returncode == 0 else None
 configs = {str(p.relative_to(repo)): sha(p) for p in sorted((repo / 'configs').glob('*')) if p.is_file()}
+kf_path = out / 'KERNEL-FIT-INFO.json'
+kernel_fit = json.loads(kf_path.read_text(encoding='utf-8')) if kf_path.is_file() else None
 info = {
-    'schema': 1,
+    'schema': 2,
     'run_id': sys.argv[4],
     'repo_commit': git('rev-parse', 'HEAD'),
     'repo_dirty': bool(git('status', '--porcelain')),
@@ -83,7 +99,15 @@ info = {
     'collected_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
     'configs_sha256': configs,
     'kernel_config_sha256': sha(tree / '.config') if (tree / '.config').is_file() else None,
-    'validation': 'build-and-static-checks-only; wifi-runtime-not-verified',
+    # 产物内核指纹：U-Boot 引导时打印的那个 FIT kernel@1 sha1。
+    # 换ubi不代表换内核——这是唯一能证明「这次真换了内核」的字段。
+    'kernel_fit': {
+        'ubi_kernel_sha1': kernel_fit.get('ubi_kernel_sha1') if kernel_fit else None,
+        'fit_kernel_sha1': kernel_fit.get('fit_kernel_sha1') if kernel_fit else None,
+        'same_source': kernel_fit.get('same_source') if kernel_fit else None,
+        'note': 'U-Boot 串口 Hash value 应与 ubi_kernel_sha1 一致；与坏内核 5d766bca… 相同即为旧内核',
+    },
+    'validation': 'build+static+kernel-fingerprint; wifi-runtime-not-verified',
 }
 (out / 'BUILD-INFO.json').write_text(json.dumps(info, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY
@@ -92,9 +116,9 @@ PY
 (
 	cd "$OUT"
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum ./*.ubi ./*.bin ./*.itb ./BUILD-INFO.json 2>/dev/null > SHA256SUMS || true
+		sha256sum ./*.ubi ./*.bin ./*.itb ./BUILD-INFO.json ./KERNEL-FIT-INFO.json 2>/dev/null > SHA256SUMS || true
 	else
-		shasum -a 256 ./*.ubi ./*.bin ./*.itb ./BUILD-INFO.json 2>/dev/null > SHA256SUMS || true
+		shasum -a 256 ./*.ubi ./*.bin ./*.itb ./BUILD-INFO.json ./KERNEL-FIT-INFO.json 2>/dev/null > SHA256SUMS || true
 	fi
 )
 
