@@ -56,6 +56,24 @@ cp myapp.lua customize/luci/usr/lib/lua/luci/controller/
    加 app 前先看大小：`du -sh customize/`，大文件三思。
 6. **squashfs 必须 xz**：重打包脚本已固定 `-comp xz`，别改成 gzip/zstd——NWRT 内核砍了 zlib 支持，会挂载 panic。
 
+## 预置 SSID / WiFi 密码 / root 密码（当前固件已应用）
+
+这三项是**系统配置**，不属于 LuCI 界面文件，所以走 `customize/app/` 层：
+
+```
+customize/app/etc/config/wireless   → /etc/config/wireless   （SSID + key）
+customize/app/etc/shadow            → /etc/shadow            （root 密码哈希）
+```
+
+当前固化值：SSID `Nwrt_5G` / `Nwrt_2.4G`，WiFi 密码 `12345678`，root 密码 `12345678`。
+
+- **WPA2 密码最少 8 位**：`123456` 这类 6 位密码会让 hostapd 启动失败、两个 WiFi 直接消失，别写 6 位。
+- **root 密码哈希**：用固定 salt `Ax5Nwrt26` 的 SHA-512（`$6$`），生成方式：
+  `python3 -c "import crypt; print(crypt.crypt('你的密码', '\$6\$Ax5Nwrt26\$'))"`，把结果替换 shadow 第一行 root 的第二段。
+- **权限**：`repack.sh` 已自动把 shadow 设为 `600`、wireless 设为 `644`，Windows 上丢权限也不怕。
+- **上机后仍可自己改**：网页改的密码写在 `rootfs_data`（overlay）分区，重启保留；只有「恢复出厂设置」才会回到固件里固化的 `12345678`。
+- **注意**：v17 的 `qcawifi-config-cmd` 启动脚本会向 wireless 追加检测到的设备配置，不会覆盖已有 SSID/key，实机已验证。
+
 ## 验证你的改动
 
 ```bash

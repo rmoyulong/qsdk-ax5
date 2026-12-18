@@ -112,6 +112,10 @@ build)
             cp -a "$CUSTOM/$sub"/. "$WORK/sq"/
         fi
     done
+    # 2b) 敏感文件权限兜底：Windows apply 补丁会丢 Unix 权限位，
+    #     shadow 必须 600，否则普通用户可读 root 密码哈希。
+    [ -f "$WORK/sq/etc/shadow" ] && chmod 600 "$WORK/sq/etc/shadow"
+    [ -f "$WORK/sq/etc/config/wireless" ] && chmod 644 "$WORK/sq/etc/config/wireless"
     # 3) 固定文件 mtime（mkfs_time 由 SOURCE_DATE_EPOCH 控制）
     find "$WORK/sq" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + 2>/dev/null || true
     # 4) 确定性重打包 squashfs
