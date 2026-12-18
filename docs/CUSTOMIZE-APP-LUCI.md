@@ -68,10 +68,10 @@ customize/app/etc/shadow            → /etc/shadow            （root 密码哈
 当前固化值：SSID `Nwrt_5G` / `Nwrt_2.4G`，WiFi 密码 `12345678`，root 密码 `12345678`。
 
 - **WPA2 密码最少 8 位**：`123456` 这类 6 位密码会让 hostapd 启动失败、两个 WiFi 直接消失，别写 6 位。
-- **root 密码哈希必须用 MD5（`$1$`）**：本固件的 musl libc 的 `crypt()` 被打了
-  `crypt_size_hack` 补丁，**只实现了 MD5**，不认识 SHA-256/512（`$5$`/`$6$`）。
-  写 `$6$` 哈希会导致 LuCI 报「无效的用户名或密码」（实测踩坑）。生成方式：
-  `openssl passwd -1 -salt Ax5Nwrt2 '你的密码'`，把结果替换 shadow 第一行 root 的第二段。
+- **root 密码哈希必须用 MD5（`$1$`）**：本固件的 musl libc 的 `crypt()` 被打了  
+  `crypt_size_hack` 补丁，**只实现了 MD5**，不认识 SHA-256/512（`$5$`/`$6$`）。  
+  写 `$6$` 哈希会导致 LuCI 报「无效的用户名或密码」（实测踩坑）。生成方式：  
+  `openssl passwd -1 -salt Ax5Nwrt2 '你的密码'`，把结果替换 shadow 第一行 root 的第二段。  
   当前值：`$1$Ax5Nwrt2$VFRxUDW2Fq4KAT6Ip0.0q0`（密码 `12345678`）。
 - **权限**：`repack.sh` 已自动把 shadow 设为 `600`、wireless 设为 `644`，Windows 上丢权限也不怕。
 - **上机后仍可自己改**：网页改的密码写在 `rootfs_data`（overlay）分区，重启保留；只有「恢复出厂设置」才会回到固件里固化的 `12345678`。
@@ -79,7 +79,7 @@ customize/app/etc/shadow            → /etc/shadow            （root 密码哈
 
 ## 服务精简：构建时删光（当前固件已应用）
 
-v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后可用内存从约 101M 降到约 76M。
+v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后可用内存从约 101M 降到约 76M。  
 这里**不是 disable**，而是构建时把不用的服务及其专属依赖从 rootfs 里彻底删除。
 
 **保留**：`ddns-go` / `lldpd` / `udpxy` / `cpufreq` / `autoreboot`
@@ -91,11 +91,8 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 要点（改清单前务必看懂）：
 
 - **清单格式**：每行一条 rootfs 内相对路径（不含开头 `/`），支持 `#` 注释；`@status` 单独一行作为分界，其后每行是要从 `/usr/lib/opkg/status` 移除的包名（这些包的实际文件在 overlay 里，squashfs 里只有状态记录）。条目不存在时静默跳过。
-
 - **同步清 opkg status**：只删文件不清记录会造成 opkg 误判包仍已安装，之后装 passwall2 依赖解析可能出错。脚本已自动处理（当前清理 24 个包记录）。
-
 - **共享库绝不可列入**：`libjson-c.so.2` 被 procd/uhttpd/rpcd/jshn 等大量系统组件依赖，`coreutils`/`bash`/`curl` 等也被别处用。只删确认专属的部分，否则系统会崩。
-
 - **不要动 `S99trymodedone`**：那是高通 QSDK 更新 bootconfig/trymode 的系统脚本，不是应用服务。
 
 删光后 rootfs.squashfs 从 16076800 降到约 15085568（压缩后省约 1MB），ubi 小于 20MB 卷上限。要恢复某个服务，把对应条目从 `remove.list` 去掉即可（重打包会自动带回基线文件）。
@@ -106,15 +103,15 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 
 **选包**（全部来自官方 release，架构 `arm_cortex-a7_neon-vfpv4`，与 v17 的 opkg 架构一致）：
 
-| 包 | 版本 | 作用 |
-|---|---|---|
-| `luci-app-passwall2` | 25.9.24-1 | LuCI 界面 + 全部 Lua/Sh 脚本 |
-| `luci-i18n-passwall2-zh-cn` | 25.9.24-1 | 中文语言包 |
-| `xray-core` | 25.6.8-r1 | 代理核心（`usr/bin/xray`，28MB）|
-| `geoview` | 0.1.10-r1 | 规则提取工具 |
-| `tcping` | 0.3-r1 | 节点延迟检测 |
-| `v2ray-geoip` / `v2ray-geosite` | 2025.07 / 2025.06 | 规则数据 |
-| `chinadns-ng` | 2025.06.20-r1 | DNS 分流 |
+| 包                               | 版本                | 作用                        |
+| ------------------------------- | ----------------- | ------------------------- |
+| `luci-app-passwall2`            | 25.9.24-1         | LuCI 界面 + 全部 Lua/Sh 脚本    |
+| `luci-i18n-passwall2-zh-cn`     | 25.9.24-1         | 中文语言包                     |
+| `xray-core`                     | 25.6.8-r1         | 代理核心（`usr/bin/xray`，28MB） |
+| `geoview`                       | 0.1.10-r1         | 规则提取工具                    |
+| `tcping`                        | 0.3-r1            | 节点延迟检测                    |
+| `v2ray-geoip` / `v2ray-geosite` | 2025.07 / 2025.06 | 规则数据                      |
+| `chinadns-ng`                   | 2025.06.20-r1     | DNS 分流                    |
 
 **为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`。
 
@@ -137,11 +134,11 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 
 补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入：
 
-| 来源包 | 关键文件 |
-|---|---|
-| `ucode-mod-lua` | `/usr/lib/ucode/lua.so` |
+| 来源包                | 关键文件                                                                                                                                                                                    |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ucode-mod-lua`    | `/usr/lib/ucode/lua.so`                                                                                                                                                                 |
 | `luci-lua-runtime` | `/usr/lib/lua/luci/ucodebridge.lua`、`dispatcher.lua`（含 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template`）、`model/uci.lua`（`set_session_id`）、`template/parser.so` 等 |
-| `luci-lib-base` | `debug.lua` / `http.lua` / `ltn12.lua` / `util.lua` |
+| `luci-lib-base`    | `debug.lua` / `http.lua` / `ltn12.lua` / `util.lua`                                                                                                                                     |
 
 `version.lua` 未覆盖，避免改动 LuCI 版本字符串。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。
 
@@ -150,11 +147,8 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 ### 为固化做的四处工程改动
 
 - **卷扩容**：`tools/ubinize-v17.cfg` 的 rootfs `vol_size` 从 16252928（15.5MiB）提到 33554432（32MiB）。原卷放不下核心二进制，ubinize 会直接报 `size of the image file ... is larger than volume size`。你这台是大分区布局，`rootfs` 分区 72MiB，扩容后 ubi 31.75MiB 只占 44%，安全。
-
 - **可执行位兜底**：新增 `tools/exec.list`（19 条，由官方 ipk 原始权限位实测），`repack.sh` 注入后逐条 `chmod 755`。Windows 上 git apply 会把 100755 变 100644，不兜底的话 `xray`、init.d、`*.sh` 全都跑不起来。
-
 - **`resolveip` 兼容层**：`customize/app/usr/bin/resolveip` 是一个小 shell 脚本，用 busybox `nslookup` 实现 `resolveip -4|-6 -t N host`。v17 未预装 OpenWrt 的 resolveip 包，而 `app.sh` 有一处用它解析节点域名。v17 已全面禁用 IPv6，脚本只取 IPv4。
-
 - **修 `find | head -1` 的 SIGPIPE**：定制层文件数从 3 个涨到 96 个后，`head -1` 提前关管道会让 `find` 收到 SIGPIPE，`set -e` 下整个脚本静默退出（141）。改成 `find -print -quit`。
 
 ### 体积与验证结果
