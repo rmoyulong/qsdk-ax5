@@ -132,17 +132,22 @@ runtime.call('luci.dispatcher', 'process_lua_controller', file)
 
 v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有 `luci-compat`，没有 `/usr/lib/ucode/lua.so` 和 `/usr/lib/lua/luci/ucodebridge.lua`。于是 `dispatcher.uc` 只打印 `Lua controller ... present but no Lua runtime installed.` 就跳过全部 `.lua` controller —— passwall2 的 `controller/passwall2.lua` 完全不被解析，`admin/services` 因 `firstchild()` 无子节点而不显示，界面上连「服务」菜单都没有。
 
-补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入：
+补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入 Lua 桥；**补丁11 把它收窄为最小集**：
 
-| 来源包                | 关键文件                                                                                                                                                                                    |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ucode-mod-lua`    | `/usr/lib/ucode/lua.so`                                                                                                                                                                 |
-| `luci-lua-runtime` | `/usr/lib/lua/luci/ucodebridge.lua`、`dispatcher.lua`（含 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template`）、`model/uci.lua`（`set_session_id`）、`template/parser.so` 等 |
-| `luci-lib-base`    | `debug.lua` / `http.lua` / `ltn12.lua` / `util.lua`                                                                                                                                     |
+| 文件                                  | 性质 | 作用                                                                        |
+| ----------------------------------- | -- | ------------------------------------------------------------------------- |
+| `/usr/lib/ucode/lua.so`             | 新增 | ucode 的 `require('lua')` 桥接模块                                             |
+| `/usr/lib/lua/luci/ucodebridge.lua` | 新增 | `runtime.call()` 在 Lua VM 内的入口                                            |
+| `/usr/lib/lua/luci/dispatcher.lua`  | 覆盖 | 提供 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template` |
+| `/usr/lib/lua/luci/model/uci.lua`   | 覆盖 | 提供 `set_session_id`，否则新 dispatcher 加载即报错                                  |
+| `xml.lua` + 3 个 `view/*.htm`        | 新增 | 新版库的可选配套片段                                                                |
 
-`version.lua` 未覆盖，避免改动 LuCI 版本字符串。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。
+**绝不能覆盖 v17 已有同名的任何 C 扩展**：补丁10 曾把 `template/parser.so` 和 `luci-lib-base` 的 4 个 Lua 库一并覆盖，实机立即 `Runtime error`：  
+`Error relocating .../template/parser.so: __stat_time64: symbol not found`。原因是官方 24.10 包用 **musl 1.2 的 64 位 time_t** 编译，而 v17 是 **musl 1.1.24**（只有 `stat`）；`__stat_time64` 在旧 musl 里不存在。补丁11 撤掉全部 15 个同名库覆盖，让 v17 自带的旧 `util.lua`/`template.lua`/`i18n.lua`/`parser.so` 配套工作 —— 这套旧库同样 `require "luci.template.parser"`，但用 `stat` 符号，可正常加载。
 
-**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10 只是把这一步烘进固件。
+`version.lua` 未覆盖。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，无 `*time64` 符号；其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。新 dispatcher 依赖的 `luci.cbi` / `luci.util` / `luci.http` / `luci.sys` 都走 v17 旧版，接口一致。
+
+**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10+11 只是把这一步以兼容 v17 的方式烘进固件。
 
 ### 为固化做的四处工程改动
 
