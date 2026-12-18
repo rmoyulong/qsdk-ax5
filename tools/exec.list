@@ -1,0 +1,23 @@
+# passwall2 固化后的可执行文件清单（构建时 chmod 755）
+# Windows 上 git apply 会丢 Unix 可执行位，commit 后变 100644，
+# CI checkout 后 xray / init.d / *.sh 都跑不起来。清单里的路径
+# 由官方 ipk 的原始权限位实测得出，注入后统一兜底 chmod。
+etc/init.d/passwall2
+etc/init.d/passwall2_server
+etc/uci-defaults/luci-passwall2
+usr/bin/chinadns-ng
+usr/bin/geoview
+usr/bin/xray
+usr/sbin/tcping
+usr/share/passwall2/app.sh
+usr/share/passwall2/haproxy_check.sh
+usr/share/passwall2/iptables.sh
+usr/share/passwall2/lease2hosts.sh
+usr/share/passwall2/monitor.sh
+usr/share/passwall2/nftables.sh
+usr/share/passwall2/rule_update.lua
+usr/share/passwall2/socks_auto_switch.sh
+usr/share/passwall2/subscribe.lua
+usr/share/passwall2/tasks.sh
+usr/share/passwall2/test.sh
+/usr/bin/resolveip

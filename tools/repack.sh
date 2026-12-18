@@ -85,9 +85,9 @@ build)
     # 关键：若 app/luci 都为空，则保持 v17 原样——直接复用基线 rootfs.squashfs，
     # 不做「解包→重打包」。重打包即便内容相同，squashfs 元数据/压缩顺序也会变，
     # 导致 ubi hash 与官方不一致（实测 39e8bb1e… ≠ 0885bc9d…）。原样构建必须字节相同。
-    custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' 2>/dev/null | head -1)"
+    custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)"
     # 删除清单有有效条目时也必须走重打包（否则「复用基线」会让删除不生效）
-    has_removals="$(grep -vE '^\s*(#|@|$)' "$ROOT/tools/remove.list" 2>/dev/null | head -1)"
+    has_removals="$(grep -vE '^\s*(#|@|$)' "$ROOT/tools/remove.list" 2>/dev/null | sed -n '1p')"
     if [ -z "$custom_files" ] && [ -z "$has_removals" ]; then
         log "定制层为空：app/luci 保持 v17 原样，直接复用基线 rootfs.squashfs"
         pack_ubi "$BASE/rootfs.squashfs" "$WORK/p1"
@@ -126,6 +126,16 @@ build)
     if [ -f "$REMOVE_LIST" ]; then
         [ -f "$PRUNE" ] || die "缺少 tools/prune-rootfs.py"
         python3 "$PRUNE" "$WORK/sq" "$REMOVE_LIST"
+    fi
+    # 2d) 可执行位兜底：Windows 上 git apply 会丢 Unix 可执行位（100755→100644），
+    #     passwall2 的 xray / geoview / init.d / *.sh 不 chmod 就跑不起来。
+    #     清单 tools/exec.list 由官方 ipk 原始权限位实测得出。
+    EXEC_LIST="$ROOT/tools/exec.list"
+    if [ -f "$EXEC_LIST" ]; then
+        while IFS= read -r rel || [ -n "$rel" ]; do
+            case "$rel" in ''|\#*) continue ;; esac
+            [ -f "$WORK/sq/$rel" ] && chmod 755 "$WORK/sq/$rel"
+        done < "$EXEC_LIST"
     fi
     # 3) 固定文件 mtime（mkfs_time 由 SOURCE_DATE_EPOCH 控制）
     find "$WORK/sq" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + 2>/dev/null || true

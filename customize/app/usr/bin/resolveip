@@ -1,0 +1,21 @@
+#!/bin/sh
+# v17 未预装 OpenWrt resolveip 包，passwall2 的 app.sh 用
+#   resolveip -4|-6 -t <count> <host>
+# 解析节点域名并取首个 IP。这里用 busybox nslookup 提供等价输出。
+# 注：v17 已全面禁用 IPv6，只取 IPv4 即可。
+host=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -4|-6) shift ;;
+        -t) shift 2 ;;
+        -*) shift ;;
+        *) host="$1"; shift ;;
+    esac
+done
+[ -n "$host" ] || exit 1
+/bin/busybox nslookup "$host" 2>/dev/null | awk '
+    /^Name:/{inans=1; next}
+    inans && /^Address/{
+        for(i=1;i<=NF;i++)
+            if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }
+    }'

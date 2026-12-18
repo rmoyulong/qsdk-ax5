@@ -100,6 +100,46 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 
 删光后 rootfs.squashfs 从 16076800 降到约 15085568（压缩后省约 1MB），ubi 小于 20MB 卷上限。要恢复某个服务，把对应条目从 `remove.list` 去掉即可（重打包会自动带回基线文件）。
 
+## 固化 passwall2（当前固件已应用）
+
+把 PassWall 2 连同 Xray 核心一起烘进固件，重刷也在，不需要刷机后再 `opkg install`。
+
+**选包**（全部来自官方 release，架构 `arm_cortex-a7_neon-vfpv4`，与 v17 的 opkg 架构一致）：
+
+| 包 | 版本 | 作用 |
+|---|---|---|
+| `luci-app-passwall2` | 25.9.24-1 | LuCI 界面 + 全部 Lua/Sh 脚本 |
+| `luci-i18n-passwall2-zh-cn` | 25.9.24-1 | 中文语言包 |
+| `xray-core` | 25.6.8-r1 | 代理核心（`usr/bin/xray`，28MB）|
+| `geoview` | 0.1.10-r1 | 规则提取工具 |
+| `tcping` | 0.3-r1 | 节点延迟检测 |
+| `v2ray-geoip` / `v2ray-geosite` | 2025.07 / 2025.06 | 规则数据 |
+| `chinadns-ng` | 2025.06.20-r1 | DNS 分流 |
+
+**为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`，app 可正常工作。
+
+**内核层无需任何改动**：v17 已自带 `nf_tproxy_ipv4.ko`、`xt_socket.ko`、`libxt_TPROXY.so`、`ip_set` 全套、`iptable_mangle`，passwall2 的 TPROXY 透明代理直接可用。
+
+### 为固化做的四处工程改动
+
+- **卷扩容**：`tools/ubinize-v17.cfg` 的 rootfs `vol_size` 从 16252928（15.5MiB）提到 33554432（32MiB）。原卷放不下核心二进制，ubinize 会直接报 `size of the image file ... is larger than volume size`。你这台是大分区布局，`rootfs` 分区 72MiB，扩容后 ubi 31.75MiB 只占 44%，安全。
+
+- **可执行位兜底**：新增 `tools/exec.list`（19 条，由官方 ipk 原始权限位实测），`repack.sh` 注入后逐条 `chmod 755`。Windows 上 git apply 会把 100755 变 100644，不兜底的话 `xray`、init.d、`*.sh` 全都跑不起来。
+
+- **`resolveip` 兼容层**：`customize/app/usr/bin/resolveip` 是一个小 shell 脚本，用 busybox `nslookup` 实现 `resolveip -4|-6 -t N host`。v17 未预装 OpenWrt 的 resolveip 包，而 `app.sh` 有一处用它解析节点域名。v17 已全面禁用 IPv6，脚本只取 IPv4。
+
+- **修 `find | head -1` 的 SIGPIPE**：定制层文件数从 3 个涨到 96 个后，`head -1` 提前关管道会让 `find` 收到 SIGPIPE，`set -e` 下整个脚本静默退出（141）。改成 `find -print -quit`。
+
+### 体积与验证结果
+
+注入 96 个文件（未压缩 55MB），xz 重打包后 squashfs 28008448 bytes（26.71MiB），ubi 33292288 bytes（31.75MiB）。两次构建字节一致，kernel@1 sha1 仍是 `15639410…`。从成品 ubi 解包复查：19 个可执行文件全部 755、`shadow` 600、wireless 644、删光服务残留 0、`rc.local` 未被覆盖。
+
+### 上机后
+
+首次启动时 `/etc/uci-defaults/luci-passwall2` 会自动生成 `/etc/config/passwall2`、写 firewall include、`uhttpd.main.max_requests=50` 并 `chmod +x /usr/share/passwall2/*.sh`，属正常行为。之后在 LuCI 的「服务 → PassWall 2」里启用并配置节点即可。
+
+**未装的核心**：sing-box、hysteria2、naiveproxy、tuic、shadowsocks-rust 等都没烘进来（全家桶 49MB，只挑了 Xray 路线）。需要别的协议时，把对应 ipk 的 `data/` 内容按同样方式平铺进 `customize/app`，并把它依赖的可执行路径补进 `tools/exec.list`。
+
 ## 验证你的改动
 
 ```bash
