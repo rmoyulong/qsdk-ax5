@@ -54,8 +54,9 @@ mode="${1:-}"
 
 # 构建变体（环境变量 VARIANT，默认 full）：
 #   full = 完整版：注入 customize/app + customize/luci，含 passwall2 与 Lua 运行时，rootfs 32MiB 卷
-#   ap   = 纯净 AP 版：只注入共享配置（固定 SSID + root 密码），不注入 customize/luci；
-#          删除清单叠加 tools/remove-ap.list（再去掉 ddns/lldpd/udpxy/upnp/quagga 等服务）；
+#   ap   = 纯净 AP 版：共享配置（固定 SSID + root 密码）取 customize/app，AP 专用默认网络取
+#          customize/ap（4 口全桥进 br-lan、固定 192.168.1.2、关 LAN DHCP/RA，无 wan 接口）；
+#          不注入 customize/luci；删除清单叠加 tools/remove-ap.list（再去掉 ddns/lldpd/udpxy/upnp/quagga 等）；
 #          用官方 16MiB 卷布局（内容已瘦身，放得下）
 VARIANT="${VARIANT:-full}"
 case "$VARIANT" in
@@ -111,8 +112,11 @@ build)
     # 不做「解包→重打包」。重打包即便内容相同，squashfs 元数据/压缩顺序也会变，
     # 导致 ubi hash 与官方不一致（实测 39e8bb1e… ≠ 0885bc9d…）。原样构建必须字节相同。
     if [ "$VARIANT" = ap ]; then
-        # AP 版只认共享配置，customize/luci 整个跳过（passwall2 / Lua 运行时都不进固件）
-        custom_files="$(for rel in etc/config/wireless etc/shadow; do [ -f "$CUSTOM/app/$rel" ] && printf '%s\n' "$rel"; done)"
+        # AP 版只认共享配置 + AP 专用默认网络，customize/luci 整个跳过（passwall2 / Lua 运行时都不进固件）
+        custom_files="$(for p in "$CUSTOM/app/etc/config/wireless" "$CUSTOM/app/etc/shadow" \
+                            "$CUSTOM/ap/etc/config/network" "$CUSTOM/ap/etc/config/dhcp"; do
+                           [ -f "$p" ] && printf '%s\n' "$p"
+                       done)"
     else
         custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)"
     fi
@@ -140,11 +144,20 @@ build)
     #    例 customize/app/usr/bin/x -> /usr/bin/x；customize/luci/usr/lib/... -> /usr/lib/...
     #    用 cp -a 保留权限；两个子目录可能有同名路径，luci 后覆盖（与文档一致）。
     if [ "$VARIANT" = ap ]; then
-        # 纯净 AP 版：只注入共享配置（无线 SSID/密码 + root 密码），不碰 customize/luci
+        # 纯净 AP 版：共享配置（无线 SSID/密码 + root 密码）取 customize/app，
+        # AP 专用默认网络/服务配置取 customize/ap（4 口全桥 + 关 LAN DHCP；不碰 customize/luci）。
+        # AP 网络文件绝不能放进 customize/app，否则完整版也会被改成纯 AP（没有 wan/NAT）。
         for rel in etc/config/wireless etc/shadow; do
             if [ -f "$CUSTOM/app/$rel" ]; then
                 mkdir -p "$WORK/sq/$(dirname "$rel")"
                 cp -a "$CUSTOM/app/$rel" "$WORK/sq/$rel"
+            fi
+        done
+        for rel in etc/config/network etc/config/dhcp; do
+            if [ -f "$CUSTOM/ap/$rel" ]; then
+                mkdir -p "$WORK/sq/$(dirname "$rel")"
+                cp -a "$CUSTOM/ap/$rel" "$WORK/sq/$rel"
+                chmod 644 "$WORK/sq/$rel"
             fi
         done
     else

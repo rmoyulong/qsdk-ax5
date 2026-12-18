@@ -1,0 +1,33 @@
+# AX5 纯净 AP 版默认 DHCP 配置（仅 VARIANT=ap 注入；customize/app 不包含此文件）
+#
+# AP 模式下地址全部由主路由 192.168.1.1 分配：
+#   - dhcp.lan 设 ignore=1：dnsmasq 不在 br-lan 上发 DHCP 租约，避免和主路由抢着发地址
+#   - ra/dhcpv6/ndp 全部 disabled：odhcpd 不在 br-lan 上发 RA / DHCPv6，避免 IPv6 冲突
+#   - 没有 wan 段（AP 版根本没有 wan 接口）
+# dnsmasq 服务本身保留：只给 AX5 本机做 DNS 转发（上游 192.168.1.1），不对外发地址。
+
+config dnsmasq
+	option domainneeded	1
+	option boguspriv	1
+	option filterwin2k	0  # enable for dial on demand
+	option localise_queries	1
+	option rebind_protection	1  # disable if upstream must serve RFC1918 addresses
+	option rebind_localhost	1  # enable for RBL checking and similar services
+	#list rebind_domain example.lan  # whitelist RFC1918 responses for local domain
+	option local	'/lan/'
+	option domain	'lan'
+	option expandhosts	1
+	option nonegcache	0
+	option authoritative	1
+	option readethers	1
+	option leasefile	'/tmp/dhcp.leases'
+	option resolvfile	'/tmp/resolv.conf.auto'
+	option nonwildcard	1 # bind to & keep track of interfaces
+	option localservice	1  # disable to allow DNS requests from non-local subnets
+
+config dhcp lan
+	option interface	lan
+	option ignore	1
+	option ra	'disabled'
+	option dhcpv6	'disabled'
+	option ndp	'disabled'

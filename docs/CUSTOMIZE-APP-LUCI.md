@@ -173,23 +173,38 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 
 **未装的核心**：sing-box、hysteria2、naiveproxy、tuic、shadowsocks-rust 等都没烘进来（全家桶 49MB，只挑了 Xray 路线）。需要别的协议时，把对应 ipk 的 `data/` 内容按同样方式平铺进 `customize/app`，并把它依赖的可执行路径补进 `tools/exec.list`。
 
-## 纯净 AP 版（`VARIANT=ap`，补丁14）
+## 纯净 AP 版（`VARIANT=ap`，补丁14 / 补丁15）
 
-完整版带 passwall2（32MiB 卷、Lua 运行时、96 个文件），实测开机后内存占用明显上升。若只要「普通无线 AP」用途，用同一份仓库打纯净版，**不注入 `customize/luci` 任何内容，也不注入 passwall2**，只保留共享配置（固定 SSID/无线密码 + root 密码）：
+完整版带 passwall2（32MiB 卷、Lua 运行时、96 个文件），实测开机后内存占用明显上升。若只要「普通无线 AP」用途，用同一份仓库打纯净版，**不注入 `customize/luci` 任何内容，也不注入 passwall2**，只保留共享配置（固定 SSID/无线密码 + root 密码）+ AP 版默认网络：
 
 ```bash
 VARIANT=ap bash ./tools/repack.sh build ax5-ap-clean   # 默认输出名 ax5-ap-clean
 ```
 
+**默认就是「插网线即用的纯 AP」**（补丁15 起，`customize/ap/` 注入 `etc/config/network` + `etc/config/dhcp`）：
+
+| 项目 | 默认值 | 说明 |
+|---|---|---|
+| AX5 管理地址 | `192.168.1.2/24`（网关/DNS `192.168.1.1`） | 主路由是 `192.168.1.1` 时直接可用；避免与主路由冲突 |
+| 网桥 | `br-lan` = `eth0 eth1 eth2 eth3` | **原 WAN 口 eth3 也并进 LAN**，4 个网口等价，任意一口接主路由都行 |
+| WAN 接口 | **无**（v17 自带的 `wan=eth3 DHCP` 被删掉） | 不再 NAT、不再有 `192.168.3.x` 二级网段，终端由主路由直接发 `192.168.1.x` |
+| DHCP/RA | `dhcp.lan.ignore=1`，`ra/dhcpv6/ndp=disabled` | dnsmasq 不再发租约、odhcpd 不再发 RA/DHCPv6，不会和主路由抢地址 |
+
+> v17 的 netifd 是 2021-01 的旧语法，只认 `option type 'bridge'` + `option ifname`；
+> 不要改成新版 `config device 'br-lan'` + `list ports`（这颗 netifd 二进制里没有 `ports` 字段）。
+> 若主路由不是 `192.168.1.1`：SSH 进 AX5 改 `/etc/config/network` 里 `lan` 的 `ipaddr/gateway` 与 `dns`，
+> 或直接 `reboot` 前改好；`192.168.1.2` 若被主路由 DHCP 池占用，换成池外的地址更稳。
+> AP 网络文件放在 `customize/ap/` 而不是 `customize/app/`，所以**完整版不会被改成 AP**（实测完整版 hash 仍 `2153cb28…`）。
+
 `VARIANT` 只影响 `build` 模式（`verify` 恒为官方布局）：
 
 | 项目 | `VARIANT=full`（默认） | `VARIANT=ap` |
 |---|---|---|
-| 注入内容 | `customize/app` + `customize/luci` 全部 | 仅 `customize/app/etc/config/wireless`、`etc/shadow` |
+| 注入内容 | `customize/app` + `customize/luci` 全部 | `customize/app/etc/config/wireless`、`etc/shadow` + `customize/ap/etc/config/network`、`dhcp` |
 | 删除清单 | `tools/remove.list` | `tools/remove-ap.list`（在基础清单上追加） |
 | 卷布局 | `tools/ubinize-v17.cfg`（rootfs 32MiB） | `tools/ubinize-v17-official.cfg`（rootfs 16MiB，瘦身后放得下） |
 | 可执行位兜底 | `tools/exec.list`（19 条） | 跳过（无注入可执行文件） |
-| 结果 | squashfs 28.0MB / ubi 33.3MB | squashfs 14.7MB / ubi 19.5MB |
+| 结果 | squashfs 28.0MB / ubi 33.3MB | squashfs 14.7MB / ubi 19.5MB（SHA256 `544175d6…`） |
 
 **`remove-ap.list` 在完整版删除项（openclash/smartdns/ttyd/zerotier/ruby + 9 个旧 Lua controller）之外再删 34 个包/服务**（并清掉对应 `opkg/info` 元数据，rootfs 内残留为 0）：
 

@@ -1,0 +1,28 @@
+# AX5 纯净 AP 版默认网络（仅 VARIANT=ap 注入；customize/app 不包含此文件，完整版不受影响）
+#
+# 主路由 192.168.1.1；AX5 自身固定 192.168.1.2（管理页 http://192.168.1.2）
+# 原 WAN 口 eth3 与 3 个 LAN 口 eth0/eth1/eth2 全部桥进 br-lan：
+#   - 4 个网口等价，任意一口接主路由都能上网
+#   - 终端由主路由 192.168.1.1 直接分配 192.168.1.x，AX5 只做二层 AP，不再 NAT
+#   - 不配置 wan 接口（v17 默认的 wan=eth3 DHCP 已移除），所以不会出现
+#     「wan 未连接 / 网络设备不存在」，也不会出现 192.168.3.x 二级网段
+#
+# 注意：v17 的 netifd 是 2021-01 的旧语法，只认 "option type 'bridge'" + "option ifname"；
+# 不能写成新版 "config device 'br-lan'" + "list ports"（本固件 netifd 不认 ports）。
+
+config interface 'loopback'
+	option ifname 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config globals 'globals'
+
+config interface 'lan'
+	option type 'bridge'
+	option ifname 'eth0 eth1 eth2 eth3'
+	option proto 'static'
+	option ipaddr '192.168.1.2'
+	option netmask '255.255.255.0'
+	option gateway '192.168.1.1'
+	list dns '192.168.1.1'
