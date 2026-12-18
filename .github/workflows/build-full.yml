@@ -268,14 +268,18 @@ jobs:
         run: |
           set -euo pipefail
           found=0
-          for d in "$QS"/build_dir/target-*/linux-ipq60xx_ipq60xx_32/root-*/lib/modules/5.4.213; do
+          # QSDK/OpenWrt 的最终 rootfs 在 build_dir/target-*/root-<board>/ 下，
+          # 并不在 linux-<subtarget>/ 里；同时兼容两种布局，避免写死路径漏检。
+          for d in \
+            "$QS"/build_dir/target-*/root-*/lib/modules/5.4.213 \
+            "$QS"/build_dir/target-*/linux-ipq60xx_ipq60xx_32/root-*/lib/modules/5.4.213; do
             [ -d "$d" ] || continue
             bash ./scripts/verify-wifi-stack.sh \
               --package overlay/package/network/services/nwrt-wifi/files/rootfs.tgz \
               --modules-dir "$d"
             found=1
           done
-          [ "$found" -eq 1 ] || { echo "::error::找不到最终 rootfs 的 lib/modules/5.4.213"; exit 1; }
+          [ "$found" -eq 1 ] || { echo "::error::找不到最终 rootfs 的 lib/modules/5.4.213（查找 build_dir/target-*/root-*/lib/modules/5.4.213）"; exit 1; }
 
       - name: 收集产物
         if: success()
