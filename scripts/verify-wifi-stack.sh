@@ -87,12 +87,21 @@ log "[OK] 无线/NSS 固件非空"
 
 if [ -n "$MODULES_DIR" ]; then
 	[ -d "$MODULES_DIR" ] || die "最终模块目录不存在：$MODULES_DIR"
-	for f in "$MODDIR"/*.ko; do
-		name="$(basename "$f")"
-		[ -e "$MODULES_DIR/$name" ] || continue
-		cmp -s "$f" "$MODULES_DIR/$name" \
-			|| die "最终镜像中 $name 被其它包覆盖（与承载包字节不同）"
-		log "[OK] 最终模块无覆盖：$name"
+
+	# 核心模块必须真的进了最终 rootfs，且仍是可被当前内核 insmod 的 ARM/同 vermagic 件。
+	# 这里绝不能用 cmp 逐字节比较承载包与最终件：构建期 rstrip/sstrip 会改写 .ko
+	# （符号表/段头），合法的最终件与原始 tgz 字节本就不同；ath_pktlog.ko 这类模块
+	# 会被误判为“被覆盖”。真正要防的是核心模块被换成不兼容版本，用 ARM + vermagic 判断。
+	for name in "${required[@]}"; do
+		f="$MODULES_DIR/$name"
+		[ -s "$f" ] || die "最终镜像缺少核心模块：$name"
+		machine="$(readelf -h "$f" | awk -F: '/Machine:/ {gsub(/^[ \t]+/, "", $2); print $2}')"
+		[ "$machine" = "ARM" ] || die "最终镜像 $name 不是 ARM ELF（实际：$machine）"
+		info="$(readelf -p .modinfo "$f" 2>/dev/null || true)"
+		vermagic="$(awk -F= '/^[[:space:]]*\[[[:space:]]*[0-9a-f]+\][[:space:]]*vermagic=/ {sub(/^[^=]*=/, ""); gsub(/[[:space:]]+$/, ""); print; exit}' <<<"$info")"
+		[ "$vermagic" = "$EXPECTED_VERMAGIC" ] \
+			|| die "最终镜像 $name vermagic 不匹配：期望 '$EXPECTED_VERMAGIC'，实际 '$vermagic'（可能被不兼容模块覆盖）"
+		log "[OK] 最终模块可加载：$name (ARM / $vermagic)"
 	done
 fi
 log "无线栈校验通过"
