@@ -115,7 +115,7 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 
 **为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`。
 
-> ⚠️ 上面「app 可正常工作」的旧结论是错的，已由补丁10 修正：见下节「必须补 Lua 运行时」。
+> ⚠️ 上面「app 可正常工作」的旧结论是错的，已由补丁10–12 修正：见下节「必须补 Lua 运行时」。
 
 **内核层无需任何改动**：v17 已自带 `nf_tproxy_ipv4.ko`、`xt_socket.ko`、`libxt_TPROXY.so`、`ip_set` 全套、`iptable_mangle`，passwall2 的 TPROXY 透明代理直接可用。
 
@@ -132,22 +132,27 @@ runtime.call('luci.dispatcher', 'process_lua_controller', file)
 
 v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有 `luci-compat`，没有 `/usr/lib/ucode/lua.so` 和 `/usr/lib/lua/luci/ucodebridge.lua`。于是 `dispatcher.uc` 只打印 `Lua controller ... present but no Lua runtime installed.` 就跳过全部 `.lua` controller —— passwall2 的 `controller/passwall2.lua` 完全不被解析，`admin/services` 因 `firstchild()` 无子节点而不显示，界面上连「服务」菜单都没有。
 
-补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入 Lua 桥；**补丁11 把它收窄为最小集**：
+补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入 Lua 桥；**补丁11 收窄为纯 Lua + 兼容 C 扩展的最小集，补丁12 补回 ucode 适配版 `http.lua` / `util.lua` / `template.lua`**：
 
-| 文件                                  | 性质 | 作用                                                                        |
-| ----------------------------------- | -- | ------------------------------------------------------------------------- |
-| `/usr/lib/ucode/lua.so`             | 新增 | ucode 的 `require('lua')` 桥接模块                                             |
-| `/usr/lib/lua/luci/ucodebridge.lua` | 新增 | `runtime.call()` 在 Lua VM 内的入口                                            |
-| `/usr/lib/lua/luci/dispatcher.lua`  | 覆盖 | 提供 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template` |
-| `/usr/lib/lua/luci/model/uci.lua`   | 覆盖 | 提供 `set_session_id`，否则新 dispatcher 加载即报错                                  |
-| `xml.lua` + 3 个 `view/*.htm`        | 新增 | 新版库的可选配套片段                                                                |
+| 文件                                  | 性质 | 作用                                                                                   |
+| ----------------------------------- | -- | -------------------------------------------------------------------------------------- |
+| `/usr/lib/ucode/lua.so`             | 新增 | ucode 的 `require('lua')` 桥接模块                                                          |
+| `/usr/lib/lua/luci/ucodebridge.lua` | 新增 | `runtime.call()` 在 Lua VM 内的入口                                                           |
+| `/usr/lib/lua/luci/dispatcher.lua`  | 覆盖 | 提供 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template`            |
+| `/usr/lib/lua/luci/model/uci.lua`   | 覆盖 | 提供 `set_session_id`，否则新 dispatcher 加载即报错                                             |
+| `/usr/lib/lua/luci/http.lua`        | 覆盖 | ucode 请求代理（`_G.L.http`），旧版依赖 CGI 的 `context.request`，在 ucode 桥下直接报 nil            |
+| `/usr/lib/lua/luci/util.lua`        | 覆盖 | 提供 `urlencode` / `urldecode`（走 v17 自带的 `lucihttp.so`）与 `serialize_json` 等            |
+| `/usr/lib/lua/luci/template.lua`    | 覆盖 | 定义 `context.viewns`（`translate`/`ifattr`/`attr` 等）并适配 `_G.L`；v17 旧版缺 `viewns`      |
+| `xml.lua` + 3 个 `view/*.htm`        | 新增 | 新版库的配套片段                                                                               |
 
-**绝不能覆盖 v17 已有同名的任何 C 扩展**：补丁10 曾把 `template/parser.so` 和 `luci-lib-base` 的 4 个 Lua 库一并覆盖，实机立即 `Runtime error`：  
-`Error relocating .../template/parser.so: __stat_time64: symbol not found`。原因是官方 24.10 包用 **musl 1.2 的 64 位 time_t** 编译，而 v17 是 **musl 1.1.24**（只有 `stat`）；`__stat_time64` 在旧 musl 里不存在。补丁11 撤掉全部 15 个同名库覆盖，让 v17 自带的旧 `util.lua`/`template.lua`/`i18n.lua`/`parser.so` 配套工作 —— 这套旧库同样 `require "luci.template.parser"`，但用 `stat` 符号，可正常加载。
+**C 扩展只保留 v17 原有版本，绝不能覆盖 `template/parser.so`**：补丁10 曾把官方 24.10 的 `parser.so` 和 `luci-lib-base` 的 4 个 Lua 库一并覆盖，实机立即 `Runtime error`：  
+`Error relocating .../template/parser.so: __stat_time64: symbol not found`。原因是官方 24.10 包用 **musl 1.2 的 64 位 time_t** 编译，而 v17 是 **musl 1.1.24**（只有 `stat`）；`__stat_time64` 在旧 musl 里不存在。补丁11 撤掉了这个不兼容的 `parser.so` 覆盖，保留 v17 旧 `parser.so`（仅引用 `stat`），同时保留与旧 parser 接口配套的旧 `i18n.lua` / `sys.lua`。
 
-`version.lua` 未覆盖。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，无 `*time64` 符号；其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。新 dispatcher 依赖的 `luci.cbi` / `luci.util` / `luci.http` / `luci.sys` 都走 v17 旧版，接口一致。
+**纯 Lua 库必须用新版**：旧 `http.lua` 依赖 CGI 初始化 `context.request`（`luci.sgi.cgi`），ucode 桥下永远为 nil，实机报 `http.lua:115: attempt to index field 'request' (a nil value)`；旧 `util.lua` 没有 `urlencode`/`urldecode`；旧 `template.lua` 没有 `context.viewns`。补丁12 把这三个纯 Lua 文件换回官方 24.10 版即可，它们不涉及 musl time64 ABI。`lucihttp` 使用 v17 原有的 `usr/lib/lua/lucihttp.so`（已验证导出 `urlencode`/`urldecode` 及 `ENCODE_*`/`DECODE_*` 常量）。
 
-**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10+11 只是把这一步以兼容 v17 的方式烘进固件。
+`version.lua` 未覆盖。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，无 `*time64` 符号；其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。
+
+**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10–12 只是把这一步以兼容 v17 的方式烘进固件。
 
 ### 为固化做的四处工程改动
 
@@ -158,7 +163,7 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 
 ### 体积与验证结果
 
-注入 96 个文件（未压缩 55MB），xz 重打包后 squashfs 28008448 bytes（26.71MiB），ubi 33292288 bytes（31.75MiB）。两次构建字节一致，kernel@1 sha1 仍是 `15639410…`。从成品 ubi 解包复查：19 个可执行文件全部 755、`shadow` 600、wireless 644、删光服务残留 0、`rc.local` 未被覆盖。
+注入 99 个文件（未压缩 55MB），xz 重打包后 squashfs 28012544 bytes（26.71MiB），ubi 33292288 bytes（31.75MiB）。两次构建字节一致，kernel@1 sha1 仍是 `15639410…`。从成品 ubi 解包复查：19 个可执行文件全部 755、`shadow` 600、wireless 644、删光服务残留 0、`rc.local` 未被覆盖。
 
 ### 上机后
 
