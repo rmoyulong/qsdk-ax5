@@ -115,7 +115,7 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 
 **为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`。
 
-> ⚠️ 上面「app 可正常工作」的旧结论是错的，已由补丁10–12 修正：见下节「必须补 Lua 运行时」。
+> ⚠️ 上面「app 可正常工作」的旧结论是错的，已由补丁10–13 修正：见下节「必须补 Lua 运行时」。
 
 **内核层无需任何改动**：v17 已自带 `nf_tproxy_ipv4.ko`、`xt_socket.ko`、`libxt_TPROXY.so`、`ip_set` 全套、`iptable_mangle`，passwall2 的 TPROXY 透明代理直接可用。
 
@@ -152,7 +152,9 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 
 `version.lua` 未覆盖。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，无 `*time64` 符号；其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。
 
-**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10–12 只是把这一步以兼容 v17 的方式烘进固件。
+**必须删掉 v17 遗留的旧版 Lua controller（补丁13）**：v17 的 `/usr/lib/lua/luci/controller/` 里还留着 QSDK 时代 19.07 风格的 9 个 `.lua` controller（`admin/filebrowser.lua`、`admin/index.lua`、`admin/network.lua`、`admin/servicectl.lua`、`admin/status.lua`、`admin/system.lua`、`admin/uci.lua`、`firewall.lua`、`rpc.lua`）。没有 Lua 运行时的时候 `dispatcher.uc` 会整批跳过它们；装上 `lua.so` 后 `build_pagetree()` 会逐个 `process_lua_controller`，旧接口 `luci.dispatcher.context.request` 已不存在，实机报 `controller/admin/uci.lua:4: bad argument #1 to 'unpack' (table expected, got nil)`。管理员页面已完全由 `/usr/share/luci/menu.d/*.json` + ucode 提供，补丁13 把 9 个旧文件加入 `tools/remove.list` 构建期删除，rootfs 里只保留 `controller/passwall2.lua`。
+
+**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10–13 只是把这一步以兼容 v17 的方式烘进固件。
 
 ### 为固化做的四处工程改动
 
@@ -163,13 +165,50 @@ v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有
 
 ### 体积与验证结果
 
-注入 99 个文件（未压缩 55MB），xz 重打包后 squashfs 28012544 bytes（26.71MiB），ubi 33292288 bytes（31.75MiB）。两次构建字节一致，kernel@1 sha1 仍是 `15639410…`。从成品 ubi 解包复查：19 个可执行文件全部 755、`shadow` 600、wireless 644、删光服务残留 0、`rc.local` 未被覆盖。
+注入 99 个文件（未压缩 55MB），xz 重打包后 squashfs 28008448 bytes（26.71MiB），ubi 33292288 bytes（31.75MiB）。两次构建字节一致，kernel@1 sha1 仍是 `15639410…`。从成品 ubi 解包复查：19 个可执行文件全部 755、`shadow` 600、wireless 644、删光服务残留 0、`rc.local` 未被覆盖。
 
 ### 上机后
 
 首次启动时 `/etc/uci-defaults/luci-passwall2` 会自动生成 `/etc/config/passwall2`、写 firewall include、`uhttpd.main.max_requests=50` 并 `chmod +x /usr/share/passwall2/*.sh`，属正常行为。之后在 LuCI 的「服务 → PassWall 2」里启用并配置节点即可。
 
 **未装的核心**：sing-box、hysteria2、naiveproxy、tuic、shadowsocks-rust 等都没烘进来（全家桶 49MB，只挑了 Xray 路线）。需要别的协议时，把对应 ipk 的 `data/` 内容按同样方式平铺进 `customize/app`，并把它依赖的可执行路径补进 `tools/exec.list`。
+
+## 纯净 AP 版（`VARIANT=ap`，补丁14）
+
+完整版带 passwall2（32MiB 卷、Lua 运行时、96 个文件），实测开机后内存占用明显上升。若只要「普通无线 AP」用途，用同一份仓库打纯净版，**不注入 `customize/luci` 任何内容，也不注入 passwall2**，只保留共享配置（固定 SSID/无线密码 + root 密码）：
+
+```bash
+VARIANT=ap bash ./tools/repack.sh build ax5-ap-clean   # 默认输出名 ax5-ap-clean
+```
+
+`VARIANT` 只影响 `build` 模式（`verify` 恒为官方布局）：
+
+| 项目 | `VARIANT=full`（默认） | `VARIANT=ap` |
+|---|---|---|
+| 注入内容 | `customize/app` + `customize/luci` 全部 | 仅 `customize/app/etc/config/wireless`、`etc/shadow` |
+| 删除清单 | `tools/remove.list` | `tools/remove-ap.list`（在基础清单上追加） |
+| 卷布局 | `tools/ubinize-v17.cfg`（rootfs 32MiB） | `tools/ubinize-v17-official.cfg`（rootfs 16MiB，瘦身后放得下） |
+| 可执行位兜底 | `tools/exec.list`（19 条） | 跳过（无注入可执行文件） |
+| 结果 | squashfs 28.0MB / ubi 33.3MB | squashfs 14.7MB / ubi 19.5MB |
+
+**`remove-ap.list` 在完整版删除项（openclash/smartdns/ttyd/zerotier/ruby + 9 个旧 Lua controller）之外再删 34 个包/服务**（并清掉对应 `opkg/info` 元数据，rootfs 内残留为 0）：
+
+- `ddns-go` + `ddns-scripts`（动态 DNS，含 `luci-app-ddns-go` / 中文包）
+- `lldpd`（LLDP 邻居发现）
+- `udpxy`（IPTV 组播代理残留）+ `luci-app-udpxy`
+- `miniupnpd` + `luci-app-upnp`（UPnP 端口映射）+ `libminiupnpc` / `libnatpmp`
+- `quagga` 全套（zebra / ripd / watchquagga / vtysh / libzebra）
+- `rp-pppoe-server` / `rp-pppoe-relay` / `rp-pppoe-common`（**保留 `ppp` / `pppd` 拨号能力**）
+- `relayd` + `luci-proto-relay`（伪桥中继）
+- `wireguard-tools` / `luci-proto-wireguard` / `luci-app-wireguard`（及图标、proto 脚本）
+- `breakpad` / `breakpad-wrapper`（崩溃上报）
+- `luci-app-argon-config` / `luci-theme-argonv3`（实际主题是 bootstrap，残留模板）
+- `rstp`（生成树残留，v17 里 init 脚本本就缺失）
+- `iperf`（仅 opkg 记录）
+
+保留且确认可用的 AP 栈：qca wifi（`qca-hostapd` / `qca-wpa-supplicant` / `qcawifi-config-cmd`）、NSS/ECM（`qca-nss-drv` / `qca-nss-ecm` / `qca-ssdk`）、`dnsmasq`、`firewall`、`network`、`uhttpd`、`dropbear`、`rpcd`、`sysntpd`、`cron`、`wsplcd`、`led`/`gpio_switch`/`powerctl`，以及 `cpufreq` / `autoreboot` 的 LuCI 入口（v17 基线这两者的 init 脚本本就缺失，rc.d 是悬空链接，未动）。
+
+成品复查：opkg 包数 322 → 264；`find` 复查 ddns/lldp/udpxy/upnp/quagga/relayd/wireguard/breakpad/argon/rstp/passwall 均为 0；`/etc/shadow` 600、`/etc/config/wireless` 644；LuCI 走 v17 原版 JSON 菜单（无 Lua 运行时、无旧 controller 报错）。两次构建字节一致，`kernel@1` sha1 仍为 `15639410…`。
 
 ## 验证你的改动
 

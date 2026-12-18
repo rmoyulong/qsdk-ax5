@@ -52,6 +52,22 @@ for c in "$CFG" "$CFG_OFFICIAL"; do [ -f "$c" ] || die "缺少 ubinize 配置: $
 mode="${1:-}"
 [ -n "$mode" ] || die "用法: $0 {verify|build} [输出名]"
 
+# 构建变体（环境变量 VARIANT，默认 full）：
+#   full = 完整版：注入 customize/app + customize/luci，含 passwall2 与 Lua 运行时，rootfs 32MiB 卷
+#   ap   = 纯净 AP 版：只注入共享配置（固定 SSID + root 密码），不注入 customize/luci；
+#          删除清单叠加 tools/remove-ap.list（再去掉 ddns/lldpd/udpxy/upnp/quagga 等服务）；
+#          用官方 16MiB 卷布局（内容已瘦身，放得下）
+VARIANT="${VARIANT:-full}"
+case "$VARIANT" in
+    full) REMOVE_LIST="$ROOT/tools/remove.list"
+          BUILD_CFG="$CFG"
+          DEFAULT_NAME="ax5-v17-custom" ;;
+    ap)   REMOVE_LIST="$ROOT/tools/remove-ap.list"
+          BUILD_CFG="$CFG_OFFICIAL"
+          DEFAULT_NAME="ax5-ap-clean" ;;
+    *)    die "未知 VARIANT: $VARIANT（应为 full|ap）" ;;
+esac
+
 # ---- 前置 1：基线完整性 ----
 ( cd "$BASE" && sha256sum -c BASELINE.sha256 >/dev/null ) || die "基线资产校验失败"
 log "基线资产校验通过（$(wc -l < "$BASE/BASELINE.sha256") 项）"
@@ -86,17 +102,22 @@ verify)
     ;;
 
 build)
-    name="${2:-ax5-v17-custom}"
-    log "=== 构建模式：注入 customize/ 层 → $name.ubi ==="
+    name="${2:-$DEFAULT_NAME}"
+    log "=== 构建模式（VARIANT=$VARIANT）：注入 customize/ 层 → $name.ubi ==="
     WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
     # 判定定制层是否有真实内容（.gitkeep 只是占位，不算改动）。
     # 关键：若 app/luci 都为空，则保持 v17 原样——直接复用基线 rootfs.squashfs，
     # 不做「解包→重打包」。重打包即便内容相同，squashfs 元数据/压缩顺序也会变，
     # 导致 ubi hash 与官方不一致（实测 39e8bb1e… ≠ 0885bc9d…）。原样构建必须字节相同。
-    custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)"
+    if [ "$VARIANT" = ap ]; then
+        # AP 版只认共享配置，customize/luci 整个跳过（passwall2 / Lua 运行时都不进固件）
+        custom_files="$(for rel in etc/config/wireless etc/shadow; do [ -f "$CUSTOM/app/$rel" ] && printf '%s\n' "$rel"; done)"
+    else
+        custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' -print -quit 2>/dev/null)"
+    fi
     # 删除清单有有效条目时也必须走重打包（否则「复用基线」会让删除不生效）
-    has_removals="$(grep -vE '^\s*(#|@|$)' "$ROOT/tools/remove.list" 2>/dev/null | sed -n '1p')"
+    has_removals="$(grep -vE '^\s*(#|@|$)' "$REMOVE_LIST" 2>/dev/null | sed -n '1p')"
     if [ -z "$custom_files" ] && [ -z "$has_removals" ]; then
         log "定制层为空：app/luci 保持 v17 原样，直接复用基线 rootfs.squashfs"
         pack_ubi "$BASE/rootfs.squashfs" "$WORK/p1" "$CFG_OFFICIAL"
@@ -118,11 +139,21 @@ build)
     # 2) 注入定制层：app/ 与 luci/ 是分类目录，其内容平铺到 rootfs 根。
     #    例 customize/app/usr/bin/x -> /usr/bin/x；customize/luci/usr/lib/... -> /usr/lib/...
     #    用 cp -a 保留权限；两个子目录可能有同名路径，luci 后覆盖（与文档一致）。
-    for sub in app luci; do
-        if [ -d "$CUSTOM/$sub" ]; then
-            cp -a "$CUSTOM/$sub"/. "$WORK/sq"/
-        fi
-    done
+    if [ "$VARIANT" = ap ]; then
+        # 纯净 AP 版：只注入共享配置（无线 SSID/密码 + root 密码），不碰 customize/luci
+        for rel in etc/config/wireless etc/shadow; do
+            if [ -f "$CUSTOM/app/$rel" ]; then
+                mkdir -p "$WORK/sq/$(dirname "$rel")"
+                cp -a "$CUSTOM/app/$rel" "$WORK/sq/$rel"
+            fi
+        done
+    else
+        for sub in app luci; do
+            if [ -d "$CUSTOM/$sub" ]; then
+                cp -a "$CUSTOM/$sub"/. "$WORK/sq"/
+            fi
+        done
+    fi
     # 2b) 敏感文件权限兜底：Windows apply 补丁会丢 Unix 权限位，
     #     shadow 必须 600，否则普通用户可读 root 密码哈希。
     [ -f "$WORK/sq/etc/shadow" ] && chmod 600 "$WORK/sq/etc/shadow"
@@ -130,7 +161,6 @@ build)
     # 2c) 按 tools/remove.list 彻底删除不用的服务及其专属依赖（非 disable）。
     #     squashfs 只读不能原地删，所以在解包后、重打包前从目录树里移除。
     #     同时清理 opkg status 记录，避免 opkg 误判包仍已安装。
-    REMOVE_LIST="$ROOT/tools/remove.list"
     PRUNE="$ROOT/tools/prune-rootfs.py"
     if [ -f "$REMOVE_LIST" ]; then
         [ -f "$PRUNE" ] || die "缺少 tools/prune-rootfs.py"
@@ -140,7 +170,7 @@ build)
     #     passwall2 的 xray / geoview / init.d / *.sh 不 chmod 就跑不起来。
     #     清单 tools/exec.list 由官方 ipk 原始权限位实测得出。
     EXEC_LIST="$ROOT/tools/exec.list"
-    if [ -f "$EXEC_LIST" ]; then
+    if [ "$VARIANT" = full ] && [ -f "$EXEC_LIST" ]; then
         while IFS= read -r rel || [ -n "$rel" ]; do
             case "$rel" in ''|\#*) continue ;; esac
             [ -f "$WORK/sq/$rel" ] && chmod 755 "$WORK/sq/$rel"
@@ -153,8 +183,8 @@ build)
         -comp xz -b 128K -noappend -no-progress -all-root >/dev/null 2>&1
     log "rootfs 重打包完成（$(stat -c%s "$WORK/rootfs.squashfs") bytes）"
     # 5) 打包 ubi（两次，验证确定性）
-    pack_ubi "$WORK/rootfs.squashfs" "$WORK/p1"
-    pack_ubi "$WORK/rootfs.squashfs" "$WORK/p2"
+    pack_ubi "$WORK/rootfs.squashfs" "$WORK/p1" "$BUILD_CFG"
+    pack_ubi "$WORK/rootfs.squashfs" "$WORK/p2" "$BUILD_CFG"
     s1="$(sha256sum "$WORK/p1/image.ubi" | cut -d' ' -f1)"
     s2="$(sha256sum "$WORK/p2/image.ubi" | cut -d' ' -f1)"
     [ "$s1" = "$s2" ] && log "✅ 两次构建字节一致（可复现）" || die "两次构建 hash 不同：$s1 vs $s2"

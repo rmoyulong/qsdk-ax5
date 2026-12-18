@@ -49,6 +49,9 @@ jobs:
       - name: 构建定制固件（注入 customize/app + customize/luci，两次构建自检）
         run: bash ./tools/repack.sh build "${{ inputs.name || 'ax5-v17-custom' }}"
 
+      - name: 构建纯净 AP 固件（VARIANT=ap：仅共享配置，去掉 passwall2/ddns 等服务）
+        run: VARIANT=ap bash ./tools/repack.sh build ax5-ap-clean
+
       - name: 产物指纹
         run: |
           sha256sum out/*.ubi
