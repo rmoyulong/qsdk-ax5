@@ -116,9 +116,36 @@ v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后�
 | `v2ray-geoip` / `v2ray-geosite` | 2025.07 / 2025.06 | 规则数据 |
 | `chinadns-ng` | 2025.06.20-r1 | DNS 分流 |
 
-**为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`，app 可正常工作。
+**为什么用 `luci-19.07` 版 app**：实测 19.07 与 24.10 两版的 83 个文件内容完全一致，只是 24.10 版 control 多依赖一个 v17 未预装的 `luci-lua-runtime`，所以选依赖更少的 19.07 版。v17 的 LuCI 实际是 `git-24.102.38532-7682368-1`（24.10 分支），已装 `luci-compat` / `luci-lib-jsonc`。
+
+> ⚠️ 上面「app 可正常工作」的旧结论是错的，已由补丁10 修正：见下节「必须补 Lua 运行时」。
 
 **内核层无需任何改动**：v17 已自带 `nf_tproxy_ipv4.ko`、`xt_socket.ko`、`libxt_TPROXY.so`、`ip_set` 全套、`iptable_mangle`，passwall2 的 TPROXY 透明代理直接可用。
+
+### 必须补 Lua 运行时（补丁10，否则菜单不出现）
+
+v17 的 LuCI 是 **ucode 版**（`git-24.102.38532-7682368`），菜单树由 `/usr/share/luci/menu.d/*.json` 和 `/usr/share/ucode/luci/dispatcher.uc` 构建，不再是老 LuCI 的 Lua `entry()` 直接渲染。`dispatcher.uc` 的 `build_pagetree()` 会扫描 `/usr/lib/lua/luci/controller/*.lua`，但解析旧 controller 要先过 Lua 桥：
+
+```
+load_luabridge() -> require('lua')          # /usr/lib/ucode/lua.so
+runtime.call('luci.dispatcher', 'process_lua_controller', file)
+                                            # /usr/lib/lua/luci/ucodebridge.lua
+                                            # + 新版 dispatcher.lua
+```
+
+v17 **未预装 `luci-lua-runtime` / `ucode-mod-lua`**：`opkg status` 里只有 `luci-compat`，没有 `/usr/lib/ucode/lua.so` 和 `/usr/lib/lua/luci/ucodebridge.lua`。于是 `dispatcher.uc` 只打印 `Lua controller ... present but no Lua runtime installed.` 就跳过全部 `.lua` controller —— passwall2 的 `controller/passwall2.lua` 完全不被解析，`admin/services` 因 `firstchild()` 无子节点而不显示，界面上连「服务」菜单都没有。
+
+补丁10 从 OpenWrt 24.10 官方仓库（`arm_cortex-a7_neon-vfpv4`，ELF32 ARM / Version5 EABI / hard-float，与 v17 一致）注入：
+
+| 来源包 | 关键文件 |
+|---|---|
+| `ucode-mod-lua` | `/usr/lib/ucode/lua.so` |
+| `luci-lua-runtime` | `/usr/lib/lua/luci/ucodebridge.lua`、`dispatcher.lua`（含 `process_lua_controller` / `invoke_cbi_action` / `render_lua_template`）、`model/uci.lua`（`set_session_id`）、`template/parser.so` 等 |
+| `luci-lib-base` | `debug.lua` / `http.lua` / `ltn12.lua` / `util.lua` |
+
+`version.lua` 未覆盖，避免改动 LuCI 版本字符串。`lua.so` 的 `DT_NEEDED` 只有 `liblua.so.5.1.5`/`libc.so`/`libgcc_s.so.1`，其 `ucv_*`/`uc_vm_*` 符号由 v17 的 `libucode.so.20220812`（117 个导出符号）全部提供，实测无缺口，所以不需要升级 `libucode`。
+
+**上机快速验证根因**（不用重刷）：`opkg update && opkg install luci-lua-runtime` 后重登 LuCI，若「服务 → PassWall 2」出现即证实；补丁10 只是把这一步烘进固件。
 
 ### 为固化做的四处工程改动
 
