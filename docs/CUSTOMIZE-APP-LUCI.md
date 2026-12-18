@@ -77,6 +77,29 @@ customize/app/etc/shadow            → /etc/shadow            （root 密码哈
 - **上机后仍可自己改**：网页改的密码写在 `rootfs_data`（overlay）分区，重启保留；只有「恢复出厂设置」才会回到固件里固化的 `12345678`。
 - **注意**：v17 的 `qcawifi-config-cmd` 启动脚本会向 wireless 追加检测到的设备配置，不会覆盖已有 SSID/key，实机已验证。
 
+## 服务精简：构建时删光（当前固件已应用）
+
+v17 相对精简版多装了 78 个包、多出 10 个自启服务，开机后可用内存从约 101M 降到约 76M。
+这里**不是 disable**，而是构建时把不用的服务及其专属依赖从 rootfs 里彻底删除。
+
+**保留**：`ddns-go` / `lldpd` / `udpxy` / `cpufreq` / `autoreboot`
+
+**删光**：`openclash`（改用 passwall2）/ `smartdns` / `ttyd` / `zerotier`，以及 openclash 专属依赖 `ruby` 全套（含 `libyaml`，共约 2.7MB，无其他包依赖它）。
+
+实现：`tools/remove.list` 是删除清单，`tools/prune-rootfs.py` 执行删除，`repack.sh` 在「解包基线 → 注入 customize → **按清单删除** → 确定性重打包」流程里调用它。squashfs 只读不能原地删，所以必须走重打包（清单存在时脚本会自动走这条路径）。
+
+要点（改清单前务必看懂）：
+
+- **清单格式**：每行一条 rootfs 内相对路径（不含开头 `/`），支持 `#` 注释；`@status` 单独一行作为分界，其后每行是要从 `/usr/lib/opkg/status` 移除的包名（这些包的实际文件在 overlay 里，squashfs 里只有状态记录）。条目不存在时静默跳过。
+
+- **同步清 opkg status**：只删文件不清记录会造成 opkg 误判包仍已安装，之后装 passwall2 依赖解析可能出错。脚本已自动处理（当前清理 24 个包记录）。
+
+- **共享库绝不可列入**：`libjson-c.so.2` 被 procd/uhttpd/rpcd/jshn 等大量系统组件依赖，`coreutils`/`bash`/`curl` 等也被别处用。只删确认专属的部分，否则系统会崩。
+
+- **不要动 `S99trymodedone`**：那是高通 QSDK 更新 bootconfig/trymode 的系统脚本，不是应用服务。
+
+删光后 rootfs.squashfs 从 16076800 降到约 15085568（压缩后省约 1MB），ubi 小于 20MB 卷上限。要恢复某个服务，把对应条目从 `remove.list` 去掉即可（重打包会自动带回基线文件）。
+
 ## 验证你的改动
 
 ```bash

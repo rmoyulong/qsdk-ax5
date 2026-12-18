@@ -1,0 +1,111 @@
+# AX5 v17 固化删除清单（构建时从 rootfs 彻底删除，非 disable）
+# 每行一条 rootfs 内绝对路径（不含开头的 /）；支持 # 注释与空行。
+# 目标：移除 4 个不用的服务及其 openclash 专属依赖 ruby 全套。
+# 保留：ddns-go / lldpd / udpxy / cpufreq / autoreboot
+# 注意：libjson-c2 等被 procd/uhttpd/rpcd 依赖的共享库绝不可列入。
+
+# --- 开机自启/停止链接（squashfs 里的悬空链接）---
+etc/rc.d/K15openclash
+etc/rc.d/K50ttyd
+etc/rc.d/K82smartdns
+etc/rc.d/S19smartdns
+etc/rc.d/S99openclash
+etc/rc.d/S99ttyd
+etc/rc.d/S99zerotier
+
+# --- 服务配置 / LuCI 片段 / ACL 残留 ---
+etc/smartdns
+etc/zerotier
+etc/zerotier.start
+etc/zerotier.stop
+etc/config/smartdns
+etc/config/zerotier
+lib/upgrade/keep.d/smartdns
+usr/lib/lua/luci/model/cbi/smartdns
+usr/lib/lua/luci/model/cbi/zerotier
+usr/lib/lua/luci/model/smartdns.lua
+usr/lib/lua/luci/view/openclash
+usr/lib/lua/luci/view/smartdns
+usr/lib/lua/luci/view/zerotier
+usr/share/rpcd/acl.d/luci-app-openclash.json
+usr/share/rpcd/acl.d/luci-app-smartdns.json
+usr/share/rpcd/acl.d/luci-app-zerotier.json
+usr/bin/zerotier-cli
+usr/bin/zerotier-idtool
+
+# --- ruby 全套（openclash 专属，无其他包依赖）---
+usr/bin/ruby
+usr/lib/libruby.so.2.6
+usr/lib/libruby.so.2.6.10
+usr/lib/ruby
+usr/lib/libyaml-0.so.2
+usr/lib/libyaml-0.so.2.0.6
+usr/lib/libyaml.so
+
+# --- 上述包的 opkg info 文件（control/list/prerm）---
+usr/lib/opkg/info/libruby2.6.control
+usr/lib/opkg/info/libruby2.6.list
+usr/lib/opkg/info/libruby2.6.prerm
+usr/lib/opkg/info/libyaml.control
+usr/lib/opkg/info/libyaml.list
+usr/lib/opkg/info/libyaml.prerm
+usr/lib/opkg/info/ruby.control
+usr/lib/opkg/info/ruby.list
+usr/lib/opkg/info/ruby.prerm
+usr/lib/opkg/info/ruby-bigdecimal.control
+usr/lib/opkg/info/ruby-bigdecimal.list
+usr/lib/opkg/info/ruby-bigdecimal.prerm
+usr/lib/opkg/info/ruby-date.control
+usr/lib/opkg/info/ruby-date.list
+usr/lib/opkg/info/ruby-date.prerm
+usr/lib/opkg/info/ruby-dbm.control
+usr/lib/opkg/info/ruby-dbm.list
+usr/lib/opkg/info/ruby-dbm.prerm
+usr/lib/opkg/info/ruby-digest.control
+usr/lib/opkg/info/ruby-digest.list
+usr/lib/opkg/info/ruby-digest.prerm
+usr/lib/opkg/info/ruby-enc.control
+usr/lib/opkg/info/ruby-enc.list
+usr/lib/opkg/info/ruby-enc.prerm
+usr/lib/opkg/info/ruby-pstore.control
+usr/lib/opkg/info/ruby-pstore.list
+usr/lib/opkg/info/ruby-pstore.prerm
+usr/lib/opkg/info/ruby-psych.control
+usr/lib/opkg/info/ruby-psych.list
+usr/lib/opkg/info/ruby-psych.prerm
+usr/lib/opkg/info/ruby-stringio.control
+usr/lib/opkg/info/ruby-stringio.list
+usr/lib/opkg/info/ruby-stringio.prerm
+usr/lib/opkg/info/ruby-strscan.control
+usr/lib/opkg/info/ruby-strscan.list
+usr/lib/opkg/info/ruby-strscan.prerm
+usr/lib/opkg/info/ruby-yaml.control
+usr/lib/opkg/info/ruby-yaml.list
+usr/lib/opkg/info/ruby-yaml.prerm
+
+# --- opkg status 记录清理段（@status 之后的每行是一个包名）---
+@status
+ttyd
+luci-app-ttyd
+zerotier
+luci-app-zerotier
+luci-app-openclash
+smartdns
+luci-app-smartdns
+luci-i18n-smartdns-zh-cn
+luci-i18n-zerotier-zh-cn
+luci-i18n-ttyd-zh-cn
+ruby
+libruby2.6
+ruby-yaml
+ruby-psych
+ruby-dbm
+ruby-pstore
+ruby-digest
+ruby-enc
+ruby-stringio
+ruby-strscan
+ruby-date
+ruby-bigdecimal
+libyaml
+libdb47

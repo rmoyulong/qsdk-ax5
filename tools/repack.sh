@@ -86,7 +86,9 @@ build)
     # 不做「解包→重打包」。重打包即便内容相同，squashfs 元数据/压缩顺序也会变，
     # 导致 ubi hash 与官方不一致（实测 39e8bb1e… ≠ 0885bc9d…）。原样构建必须字节相同。
     custom_files="$(find "$CUSTOM/app" "$CUSTOM/luci" -type f ! -name '.gitkeep' 2>/dev/null | head -1)"
-    if [ -z "$custom_files" ]; then
+    # 删除清单有有效条目时也必须走重打包（否则「复用基线」会让删除不生效）
+    has_removals="$(grep -vE '^\s*(#|@|$)' "$ROOT/tools/remove.list" 2>/dev/null | head -1)"
+    if [ -z "$custom_files" ] && [ -z "$has_removals" ]; then
         log "定制层为空：app/luci 保持 v17 原样，直接复用基线 rootfs.squashfs"
         pack_ubi "$BASE/rootfs.squashfs" "$WORK/p1"
         s1="$(sha256sum "$WORK/p1/image.ubi" | cut -d' ' -f1)"
@@ -116,6 +118,15 @@ build)
     #     shadow 必须 600，否则普通用户可读 root 密码哈希。
     [ -f "$WORK/sq/etc/shadow" ] && chmod 600 "$WORK/sq/etc/shadow"
     [ -f "$WORK/sq/etc/config/wireless" ] && chmod 644 "$WORK/sq/etc/config/wireless"
+    # 2c) 按 tools/remove.list 彻底删除不用的服务及其专属依赖（非 disable）。
+    #     squashfs 只读不能原地删，所以在解包后、重打包前从目录树里移除。
+    #     同时清理 opkg status 记录，避免 opkg 误判包仍已安装。
+    REMOVE_LIST="$ROOT/tools/remove.list"
+    PRUNE="$ROOT/tools/prune-rootfs.py"
+    if [ -f "$REMOVE_LIST" ]; then
+        [ -f "$PRUNE" ] || die "缺少 tools/prune-rootfs.py"
+        python3 "$PRUNE" "$WORK/sq" "$REMOVE_LIST"
+    fi
     # 3) 固定文件 mtime（mkfs_time 由 SOURCE_DATE_EPOCH 控制）
     find "$WORK/sq" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} + 2>/dev/null || true
     # 4) 确定性重打包 squashfs
